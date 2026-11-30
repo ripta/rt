@@ -5,15 +5,15 @@ go 1.27.0
 require (
 	github.com/BurntSushi/toml v1.6.0
 	github.com/containerd/console v1.0.5
-	github.com/elk-language/go-prompt v1.6.7
+	github.com/elk-language/go-prompt v1.7.0
 	github.com/go-logfmt/logfmt v0.6.1
 	github.com/google/cel-go v0.30.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/gosuri/uilive v0.0.4
 	github.com/hashicorp/hcl/v2 v2.25.0
 	github.com/liggitt/tabwriter v0.0.0-20181228230101-89fcab3d43de
-	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/mr-tron/base58 v1.3.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/mr-tron/base58 v1.3.1
 	github.com/pmezard/go-difflib v1.0.0
 	github.com/r3labs/diff/v3 v3.0.2
 	github.com/ripta/hypercmd v0.8.0
@@ -33,7 +33,7 @@ require (
 	golang.org/x/time v0.16.0
 	google.golang.org/protobuf v1.36.12
 	gopkg.in/yaml.v3 v3.0.1
-	lukechampine.com/blake3 v1.4.1
+	lukechampine.com/blake3 v1.5.3
 	mvdan.cc/sh/v3 v3.14.1
 	olympos.io/encoding/edn v0.0.0-20201019073823-d3554ca0b0a3
 )
