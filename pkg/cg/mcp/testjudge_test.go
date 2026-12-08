@@ -3,8 +3,10 @@ package mcp
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/ripta/rt/pkg/cg/approve"
@@ -199,7 +201,7 @@ func TestCheckTestsAreNotJudgedWhenAGuardTripped(t *testing.T) {
 	f := testSandboxFixture(t)
 	g := f.load(sandboxTestRules, false)
 
-	if err := syscallMkfifo(filepath.Join(f.Root, "no-global.yaml")); err != nil {
+	if err := syscall.Mkfifo(filepath.Join(f.Root, "no-global.yaml"), 0o600); err != nil {
 		t.Skipf("no fifo here: %v", err)
 	}
 
@@ -264,7 +266,7 @@ func TestCheckTestsOfAFileOutsideTheTreeAreNotJudged(t *testing.T) {
 	root, outside := t.TempDir(), filepath.Join(t.TempDir(), "outside.yaml")
 	writeFileAt(t, outside, "version: 1\ntests:\n  - command: [secret-command]\n    expect: run\n")
 
-	if err := symlinkAt(outside, filepath.Join(root, ".cg.yaml")); err != nil {
+	if err := os.Symlink(outside, filepath.Join(root, ".cg.yaml")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -322,7 +324,7 @@ func TestCheckBoundsTheTextItEchoes(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 
 	long := strings.Repeat("a", 150_000)
-	candidate := "version: 1\ntests:\n  - command: [ls, " + long + ", " + long + "]\n    expect: allow\n  - command: [ls, " + long + ", " + long + "]\n    expect: run\n  - shell: ls " + long + "\n    expect: prompt\n"
+	candidate := "version: 1\ntests:\n  - command: [ls, " + long + ", " + long + "]\n    expect: allow\n  - command: [ls, " + long + ", " + long + "]\n    expect: run\n  - shell: ls " + strings.Repeat("a", approve.MaxShellTestBytes-10) + "\n    expect: prompt\n"
 
 	out := mustCheck(t, g, checkCaps{}, checkInput{Commands: [][]string{{"ls"}}, Candidate: strPtr(candidate)})
 
@@ -336,8 +338,8 @@ func TestCheckBoundsTheTextItEchoes(t *testing.T) {
 			text += len(arg)
 		}
 
-		if text > 3*maxCheckTestText+16 || r.Line == 0 {
-			t.Errorf("result echoes %d bytes at line %d, want at most about %d and the line kept", text, r.Line, 3*maxCheckTestText)
+		if text > 3*maxCheckText+16 || r.Line == 0 {
+			t.Errorf("result echoes %d bytes at line %d, want at most about %d and the line kept", text, r.Line, 3*maxCheckText)
 		}
 	}
 

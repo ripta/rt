@@ -36,6 +36,16 @@ var parseTestsTests = []parseTestsTest{
 	{Name: "unknown key", YAML: "version: 1\ntests:\n  - command: [ls]\n    expect: run\n    rule: x\n", WantErrors: []string{`line 5: unknown key "rule" in a test`}},
 	{Name: "env is a list", YAML: "version: 1\ntests:\n  - command: [ls]\n    expect: run\n    env: [A]\n", WantErrors: []string{"line 5: env must be a mapping of strings"}},
 	{
+		Name:       "a shell string over the limit is never parsed",
+		YAML:       "version: 1\ntests:\n  - shell: '" + strings.Repeat("{ ", MaxShellTestBytes) + "'\n    expect: run\n",
+		WantErrors: []string{fmt.Sprintf("line 3: shell is %d bytes, over the limit of %d", 2*MaxShellTestBytes, MaxShellTestBytes)},
+	},
+	{
+		Name:      "a shell string at the limit still parses",
+		YAML:      "version: 1\ntests:\n  - shell: 'echo " + strings.Repeat("a", MaxShellTestBytes-5) + "'\n    expect: run\n",
+		WantCount: 1,
+	},
+	{
 		Name:       "a good entry survives a bad one",
 		YAML:       "version: 1\ntests:\n  - command: [ls]\n    expect: nope\n  - command: [ls]\n    expect: run\n",
 		WantCount:  1,
@@ -305,6 +315,10 @@ func testsSection(t *testing.T, raw []byte) string {
 	var doc yaml.Node
 	if err := yaml.Unmarshal(raw, &doc); err != nil {
 		t.Fatalf("parsing %q: %v", raw, err)
+	}
+
+	if len(doc.Content) == 0 {
+		t.Fatalf("parsing %q: the document is empty", raw)
 	}
 
 	root := doc.Content[0]

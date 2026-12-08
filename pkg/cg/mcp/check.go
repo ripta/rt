@@ -69,6 +69,7 @@ type checkVerdict struct {
 	PromptFor      string     `json:"prompt_for,omitempty"`
 	SandboxSkipped string     `json:"sandbox_skipped,omitempty"`
 	PinnedInner    []checkPin `json:"pinned_inner,omitempty"`
+	NotShown       []string   `json:"not_shown,omitempty"`
 
 	approve.VerdictInfo
 
@@ -138,10 +139,20 @@ const (
 	maxCheckShellCommands = 20
 )
 
-// maxCheckTestText caps each piece of text a judged test echoes back: its command, its shell
-// string, and the reason and note. Without it a 1 MiB candidate comes back as a response of
-// about the same size. The line stays, so the entry is still findable in the candidate.
-const maxCheckTestText = 200
+// maxCheckText caps each piece of candidate text a response echoes back: a judged test's fields,
+// and the patterns and names of the rules and sandboxes behind a verdict. Without it a 1 MiB
+// candidate comes back as a response of about the same size. The line stays, so the entry is
+// still findable in the candidate.
+const maxCheckText = 200
+
+// maxCheckMessage caps the sentences a person reads to fix a rule: a rule's message, a refusal, and
+// an issue. They run longer than a name, and a cut one still says what to do.
+const maxCheckMessage = 500
+
+// maxCheckVerdictItems caps each list inside one verdict: the matches, the chain, the tied rules,
+// and the rest. One rule of a candidate can appear in every list of every command, so an uncapped
+// response grows with the rules times the commands.
+const maxCheckVerdictItems = 10
 
 // checkCaps is what the calling client can do. The restart verdict uses the same capabilities as the
 // live one, since only the ruleset differs between them.
@@ -171,7 +182,10 @@ func checkDescription(rulesHelp string) string {
 		"A candidate or a file that would not load returns its issues and no restart verdict. The restart verdict compiles sandbox profiles as a fresh server does. " +
 		"cwd and env are as for cg_run, and a dangerous env override that the gate refuses is refused in both verdicts. " +
 		"Matches from every rules layer show their patterns, the deciding rules and the outranked ones. " +
-		"tests reports the tests: section of the project file evaluated: how many entries parsed and what is wrong with any that did not. It says in `evaluated` whether the verdicts of the entries were checked. " +
+		"tests holds each entry of the project file's tests: section with its result: pass, fail, or skipped. " +
+		"Each entry is judged on that file's own rules, and carries a note when the merged rules decide differently. " +
+		"Entries and files that cannot be judged say so, and `evaluated` is then false. A malformed entry is listed as an issue. " +
+		"Long lists and text in a response are cut, with a count of what is not shown. " +
 		"Run `" + rulesHelp + "` in a shell for the rules reference."
 }
 
@@ -307,6 +321,8 @@ func (g *gate) verdictOf(p policy, call approvalCall, scope string) checkVerdict
 	}
 
 	if len(d.Verdicts) == 0 {
+		v.bound()
+
 		return v
 	}
 
@@ -320,6 +336,7 @@ func (g *gate) verdictOf(p policy, call approvalCall, scope string) checkVerdict
 		NoMatches:  g.blindlyAllow,
 	})
 	v.VerdictInfo, v.Sandbox = info, sandbox
+	v.bound()
 
 	return v
 }
@@ -380,10 +397,9 @@ func (g *gate) restartBlock(fresh approve.FreshLoad) checkRestart {
 		}
 	}
 
-	if len(out.Issues) > maxCheckIssues {
-		more := len(out.Issues) - maxCheckIssues
-		out.Issues = append(out.Issues[:maxCheckIssues], checkIssue{Layer: "truncated", Message: fmt.Sprintf("%d more issues are not shown", more)})
-	}
+	out.Issues = capMarked(out.Issues, maxCheckIssues, func(more int) checkIssue {
+		return checkIssue{Layer: "truncated", Message: fmt.Sprintf("%d more issues are not shown", more)}
+	})
 
 	switch {
 	case fresh.NotEvaluated != nil:
@@ -449,34 +465,18 @@ func (g *gate) testsBlock(ctx context.Context, fresh approve.FreshLoad) *checkTe
 		boundTestResult(&out.Results[i])
 	}
 
-	if len(out.Issues) > maxCheckIssues {
-		more := len(out.Issues) - maxCheckIssues
-		out.Issues = append(out.Issues[:maxCheckIssues], fmt.Sprintf("%d more issues are not shown", more))
+	for i, issue := range out.Issues {
+		out.Issues[i] = clipTo(issue, maxCheckMessage)
 	}
+
+	out.Issues = capMarked(out.Issues, maxCheckIssues, func(more int) string {
+		return fmt.Sprintf("%d more issues are not shown", more)
+	})
 
 	return out
 }
 
-// boundTestResult shortens the text of a result to maxCheckTestText bytes, marked with an ellipsis.
-// A command is cut element by element and the rest dropped.
-func boundTestResult(r *approve.TestResult) {
-	r.Shell, r.Reason, r.Note = clipText(r.Shell), clipText(r.Reason), clipText(r.Note)
-
-	budget := maxCheckTestText
-
-	for i, arg := range r.Command {
-		if budget <= 0 {
-			r.Command = append(r.Command[:i:i], "…")
-
-			return
-		}
-
-		r.Command[i] = clipTo(arg, budget)
-		budget -= len(arg)
-	}
-}
-
-func clipText(s string) string { return clipTo(s, maxCheckTestText) }
+func clipText(s string) string { return clipTo(s, maxCheckText) }
 
 // clipTo cuts s to at most n bytes on a rune boundary and marks the cut.
 func clipTo(s string, n int) string {

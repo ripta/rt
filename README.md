@@ -923,7 +923,10 @@ sandbox definitions, or a call that ended makes the restart side come back as `n
 the path and the reason. It then says nothing about whether a restart would start, and `cg lint` in
 a shell checks the files. The tool never writes a file and never prompts. Its `tests` field reports
 the `tests:` section of the project file it evaluates, and never the global file's. See "Tests" below.
-A list of problems stops at 50 and counts the rest.
+A list of problems stops at 50 and counts the rest. Inside a verdict, every list stops at 10 items
+and `not_shown` counts what it left out. The deciding rule always stays. A rule's pattern, name, and
+message in a verdict are cut at 200 bytes, or 500 for a message, marked with `…`. The bounds hold the
+worst response the tests build, from a 1 MiB candidate and 100 commands, under 3 MiB.
 
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.
@@ -1090,7 +1093,8 @@ tests:
   test never changes the exit code.
 - A `shell` test judges every command the string runs and compares only the aggregate: any refusal
   refuses, else any prompt prompts, else it runs. A string of one command is judged as a `command`.
-  A `sandbox` on a string that runs more than one command is an error. When the aggregate is `run`
+  A string over 4,096 bytes is an error and is never parsed. A `sandbox` on a string that runs more
+  than one command is an error. When the aggregate is `run`
   and a command's sandbox cannot be applied here, the test is skipped and names that command. A
   string of several commands never compares sandbox names, so it cannot catch a rule that gains or
   loses a sandbox. Write a `command` test with `sandbox` for that.
@@ -1101,8 +1105,8 @@ tests:
   `-o json`, each layer has a `tests` field with its counts, its problems, and a result for each
   entry.
 - `cg_check` reports the tests of the project file or candidate it evaluates. It judges at most 100
-  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts the command,
-  shell string, reason, and note it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
+  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts every
+  text field it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
   It reads no profile
   beyond what the restart verdict already checked. When the restart side is `not_evaluated`, no test
   is judged. A project file outside the project tree has its tests counted and not judged.

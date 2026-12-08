@@ -39,6 +39,12 @@ const (
 	ExpectPrompt = "prompt"
 )
 
+// MaxShellTestBytes caps the length of a shell test string. The parser recurses once per nesting
+// level, and a few hundred kilobytes of open braces overflow the stack, which no recover catches.
+// Measured, parsing a worst-case nest of 64 KiB took 55 ms and 17 MB, and 4 KiB took 2 ms and 1 MB.
+// No real command line comes near the cap.
+const MaxShellTestBytes = 4096
+
 var testEntryKeys = []string{"command", "shell", "cwd", "env", "expect", "sandbox"}
 
 // ParseTests reads the tests section of a rules file's bytes. It validates every entry and reports
@@ -118,6 +124,12 @@ func parseTestEntry(item *yaml.Node) (TestEntry, []error) {
 		}
 
 		entry.Shell = shell.Value
+
+		if len(shell.Value) > MaxShellTestBytes {
+			fail(shell.Line, "shell is %d bytes, over the limit of %d", len(shell.Value), MaxShellTestBytes)
+
+			break
+		}
 
 		switch commands, err := ShellCommands(shell.Value); {
 		case err != nil:

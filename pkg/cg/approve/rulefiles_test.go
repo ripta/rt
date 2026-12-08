@@ -164,8 +164,20 @@ func TestLoadAndDiagnoseResolveTheSameFiles(t *testing.T) {
 	if store.Project.Path != project.Path {
 		t.Errorf("Load chose %s, Diagnose chose %s", store.Project.Path, project.Path)
 	}
-	if got := store.RuleFiles()[1:]; !slices.Equal(got, project.Files) {
-		t.Errorf("Load lists %+v, Diagnose lists %+v", got, project.Files)
+	want, ok := shadowedFileWarning(store.RuleFiles()[1:])
+	if !ok {
+		t.Fatal("the store lists no shadowed file, want the legacy file shadowed")
+	}
+
+	var got []string
+	for _, w := range project.Warnings {
+		if w.Kind == WarnShadowedProjectFile {
+			got = append(got, w.Message)
+		}
+	}
+
+	if !slices.Equal(got, []string{want.Message}) {
+		t.Errorf("Diagnose warns %q, the store's files give %q", got, want.Message)
 	}
 }
 

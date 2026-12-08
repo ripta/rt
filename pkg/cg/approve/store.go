@@ -130,8 +130,8 @@ type RuleFile struct {
 	State RuleFileState `json:"state"`
 }
 
-// resolution is where a load finds each layer. Load and Diagnose share it, so the server, `cg lint`,
-// and `cg check` resolve the project file alike.
+// resolution is where every load finds each layer, so the server, `cg lint`, and `cg_check` resolve
+// the project file alike.
 type resolution struct {
 	env         *tildeEnv
 	globalPath  string
@@ -256,19 +256,11 @@ func (s *Store) RuleFiles() []RuleFile {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	state := func(present bool) RuleFileState {
-		if present {
-			return RuleFileLoaded
-		}
-
-		return RuleFileAbsent
-	}
-
-	out := []RuleFile{{Layer: GlobalLayerLabel, Path: s.Global.Path, State: state(s.Global.Present)}}
+	out := []RuleFile{{Layer: GlobalLayerLabel, Path: s.Global.Path, State: presentState(s.Global.Present)}}
 
 	for _, file := range s.projectFiles {
 		if file.Path == s.Project.Path {
-			file.State = state(s.Project.Present)
+			file.State = presentState(s.Project.Present)
 		}
 
 		out = append(out, file)
@@ -281,14 +273,12 @@ func (s *Store) RuleFiles() []RuleFile {
 // its parse/validation error, nil when the layer is clean or absent. ReadErr holds the error of a
 // file that exists but could not be read, which is not a finding about the file. Warnings holds
 // the findings about single rules in the layer, and is empty when the layer failed to parse.
-// Files lists every candidate of the project layer, and is empty for the global layer.
 type LayerDiagnosis struct {
 	Path     string
 	Present  bool
 	Err      error
 	ReadErr  error
 	Warnings []Warning
-	Files    []RuleFile
 
 	layer   Layer
 	kind    ruleLayer
@@ -352,7 +342,6 @@ func diagnoseLayer(path string, res *resolution, which ruleLayer, backend sandbo
 		Path:     path,
 		Present:  layer.Present || err != nil,
 		Warnings: documentWarnings(layer.Doc),
-		Files:    files,
 		layer:    layer,
 		kind:     which,
 		root:     res.projectRoot,
