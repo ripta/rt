@@ -186,14 +186,16 @@ func TestCheckSurvivesHostileYAML(t *testing.T) {
 }
 
 // The worst response the bounds allow in the dimensions a candidate reaches cheaply: the most
-// commands, every one matching many rules whose text is as long as a cut allows, and the most test
-// entries with every field long, behind wrapper chains of the deepest the lists keep. The ceiling is
-// the measured response, about 2 MiB, with room to spare. A field or list that escapes the bounds
-// pushes the response through it.
+// commands, each behind a wrapper chain of the deepest the lists keep and matching tied rules whose
+// text is as long as a cut allows, the most test entries with every field long, and the most
+// issues. Every character of text is "<", which JSON escapes to six bytes, so the figure is the
+// worst encoding and not the friendliest. An aliased name adds the issue quotes a long name makes.
+// The ceiling is the measured response, rounded up, and a field that escapes the bounds pushes the
+// response through it.
 func TestCheckWorstResponseStaysUnderTheCeiling(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 
-	long := strings.Repeat("x", 1000)
+	long := strings.Repeat("<", 1000)
 
 	var b strings.Builder
 	b.WriteString("version: 1\ndeny:\n")
@@ -222,7 +224,7 @@ func TestCheckWorstResponseStaysUnderTheCeiling(t *testing.T) {
 
 	commands := make([][]string, maxPoolCommands)
 	for i := range commands {
-		commands[i] = append(slices.Repeat([]string{"nice"}, 3*maxCheckVerdictItems), "echo", "a")
+		commands[i] = append(slices.Repeat([]string{"nice"}, 3*maxCheckVerdictItems), "echo", "<")
 	}
 
 	out := mustCheck(t, g, checkCaps{}, checkInput{Commands: commands, Candidate: strPtr(b.String())})
@@ -230,12 +232,43 @@ func TestCheckWorstResponseStaysUnderTheCeiling(t *testing.T) {
 		t.Fatalf("tests = %.300s, want %d results", marshalled(t, out.Tests), maxCheckTests)
 	}
 
-	size := len(marshalled(t, out))
-	t.Logf("worst response: %d bytes for a %d byte candidate; commands %d, tests %d, restart %d", size, b.Len(), len(marshalled(t, out.Commands)), len(marshalled(t, out.Tests)), len(marshalled(t, out.Restart)))
+	t.Logf("worst response: %d bytes for a %d byte candidate; commands %d, tests %d, restart %d", len(marshalled(t, out)), b.Len(), len(marshalled(t, out.Commands)), len(marshalled(t, out.Tests)), len(marshalled(t, out.Restart)))
 
-	if size > worstResponseCeiling {
-		t.Errorf("response is %d bytes, want at most %d", size, worstResponseCeiling)
-	}
+	assertUnderCeiling(t, out)
 }
 
-const worstResponseCeiling = 3 << 20
+// The restart side's own text is the other way a candidate reaches the response: issues that quote
+// a long aliased name, and a candidate that would not load. Both stay under the ceiling too.
+func TestCheckWorstRestartIssuesStayUnderTheCeiling(t *testing.T) {
+	g := newTestGate(t, "version: 1\n", false)
+
+	var b strings.Builder
+	b.WriteString("version: 2\nallow:\n  - prefix: [a]\n    sandbox: &n \"" + strings.Repeat("<", 4000) + "\"\n")
+
+	for i := 0; i < 4*maxCheckIssues; i++ {
+		b.WriteString("  - prefix: [a]\n    sandbox: *n\n")
+	}
+
+	commands := make([][]string, maxPoolCommands)
+	for i := range commands {
+		commands[i] = []string{"echo", strings.Repeat("<", 2000)}
+	}
+
+	out := mustCheck(t, g, checkCaps{}, checkInput{Commands: commands, Candidate: strPtr(b.String())})
+
+	t.Logf("worst issues response: %d bytes; restart %d", len(marshalled(t, out)), len(marshalled(t, out.Restart)))
+
+	assertUnderCeiling(t, out)
+}
+
+func assertUnderCeiling(t *testing.T, out checkOutput) {
+	t.Helper()
+
+	if out.TooLarge != "" {
+		t.Errorf("the response was replaced: %s", out.TooLarge)
+	}
+
+	if size := len(marshalled(t, out)); size > maxCheckResponseBytes {
+		t.Errorf("response is %d bytes, want at most %d", size, maxCheckResponseBytes)
+	}
+}

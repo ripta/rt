@@ -924,9 +924,13 @@ the path and the reason. It then says nothing about whether a restart would star
 a shell checks the files. The tool never writes a file and never prompts. Its `tests` field reports
 the `tests:` section of the project file it evaluates, and never the global file's. See "Tests" below.
 A list of problems stops at 50 and counts the rest. Inside a verdict, every list stops at 10 items
-and `not_shown` counts what it left out. The deciding rule always stays. A rule's pattern, name, and
-message in a verdict are cut at 200 bytes, or 500 for a message, marked with `…`. The bounds hold the
-worst response the tests build, from a 1 MiB candidate and 100 commands, under 3 MiB.
+and `not_shown` counts what it left out. The deciding rule always stays, though its text is cut. A
+rule's pattern and name in a verdict are cut at 200 bytes. A rule's message, a refusal, and an issue
+are cut at 500. Any other string in the response is cut at 1,024 bytes, and a cut is marked with `…`.
+The two verdicts are compared whole, before any cut. A response over 6 MiB, which the worst case the
+tests build comes within about 20% of, is replaced by a short `too_large` message that tells you to
+check fewer commands or run `cg lint` in a shell. `cg_check` refuses a file or candidate whose
+YAML aliases add more than 4 MiB of text. The server's own load and `cg lint` do not.
 
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.
@@ -1105,8 +1109,8 @@ tests:
   `-o json`, each layer has a `tests` field with its counts, its problems, and a result for each
   entry.
 - `cg_check` reports the tests of the project file or candidate it evaluates. It judges at most 100
-  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts every
-  text field it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
+  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts each text
+  field it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
   It reads no profile
   beyond what the restart verdict already checked. When the restart side is `not_evaluated`, no test
   is judged. A project file outside the project tree has its tests counted and not judged.

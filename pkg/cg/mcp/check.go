@@ -37,6 +37,9 @@ type checkInput struct {
 
 // checkOutput is the result shape for `cg_check`.
 //
+// TooLarge is set instead of any verdict when the encoded result would pass the ceiling. It says what
+// to do, and no field of the response is a claim about the commands then.
+//
 // RestartRequired is set when the restart verdict differs from the live one for any command, and says
 // the difference applies only after the server restarts. BinaryChanged is set when the cg executable
 // changed since the server started, which makes every cg_run spawn refuse until a restart.
@@ -46,6 +49,7 @@ type checkOutput struct {
 	RestartRequired string         `json:"restart_required,omitempty"`
 	BinaryChanged   string         `json:"binary_changed,omitempty"`
 	Tests           *checkTests    `json:"tests,omitempty"`
+	TooLarge        string         `json:"too_large,omitempty"`
 }
 
 // checkCommand is one command's two verdicts. Restart is absent when a restarted server would not
@@ -74,6 +78,8 @@ type checkVerdict struct {
 	approve.VerdictInfo
 
 	Sandbox *approve.SandboxInfo `json:"sandbox,omitempty"`
+
+	isCut bool
 }
 
 // checkPin is an inner command's executable that the gate pins for a wrapper, by its offset in the
@@ -154,6 +160,15 @@ const maxCheckMessage = 500
 // response grows with the rules times the commands.
 const maxCheckVerdictItems = 10
 
+// maxCheckResponseBytes is the ceiling on an encoded response, with every character of candidate text
+// at its worst, which JSON escapes to six bytes. The worst-case test measures 5.1 MiB, and this is that rounded up.
+const maxCheckResponseBytes = 6 << 20
+
+// backstopText caps every string of the response, whatever field holds it. The specific bounds are
+// tighter. This one catches a field they miss, and is long enough to leave a sentence that carries a
+// cut message and advice after it whole.
+const backstopText = 1024
+
 // checkCaps is what the calling client can do. The restart verdict uses the same capabilities as the
 // live one, since only the ruleset differs between them.
 type checkCaps struct {
@@ -232,20 +247,28 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 			MultiRound:  caps.MultiRound,
 		}
 
-		cmd := checkCommand{Command: argv, Live: g.verdictOf(live, call, probeScopeServerStart)}
+		cmd := checkCommand{Command: argv, Live: g.wholeVerdict(live, call, probeScopeServerStart)}
 
 		switch {
 		case fresh.NotEvaluated != nil:
 		case fresh.Rules == nil:
 			cmd.Differs = true
 		default:
-			v := g.verdictOf(restart, call, probeScopeThisCall)
+			v := g.wholeVerdict(restart, call, probeScopeThisCall)
 			cmd.Restart = &v
 			cmd.Differs = !cmd.Live.sameAs(v)
 		}
 
 		if cmd.Differs {
 			differing++
+		}
+
+		// The comparison is done, so the verdicts can be cut. Cutting here keeps one command's
+		// verdicts in memory at a time, and a command never reads a cut verdict back.
+		cmd.Live.cut()
+
+		if cmd.Restart != nil {
+			cmd.Restart.cut()
 		}
 
 		out.Commands[i] = cmd
@@ -265,7 +288,9 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 
 	out.Tests = g.testsBlock(ctx, fresh)
 
-	return out, nil
+	out.bound()
+
+	return capResponse(out, maxCheckResponseBytes, g.lintCommand()), nil
 }
 
 func validateCheckInput(in checkInput) error {
@@ -290,10 +315,13 @@ func validateCheckInput(in checkInput) error {
 	return nil
 }
 
-// verdictOf decides a one-command call over p, as cg_run would, and describes the result. The
+// wholeVerdict decides a one-command call over p, as cg_run would, and describes the result. The
 // description comes from the decision's own verdict. It is built after the decision and never read
 // by it.
-func (g *gate) verdictOf(p policy, call approvalCall, scope string) checkVerdict {
+//
+// The verdict is whole: no list or text is cut. Two verdicts are compared whole, and a cut verdict
+// can read as equal to a different one. Only the response boundary cuts, through bound.
+func (g *gate) wholeVerdict(p policy, call approvalCall, scope string) checkVerdict {
 	d := g.decide(p, call)
 
 	v := checkVerdict{Decision: approve.DecisionRefuse.Word()}
@@ -321,8 +349,6 @@ func (g *gate) verdictOf(p policy, call approvalCall, scope string) checkVerdict
 	}
 
 	if len(d.Verdicts) == 0 {
-		v.bound()
-
 		return v
 	}
 
@@ -336,7 +362,6 @@ func (g *gate) verdictOf(p policy, call approvalCall, scope string) checkVerdict
 		NoMatches:  g.blindlyAllow,
 	})
 	v.VerdictInfo, v.Sandbox = info, sandbox
-	v.bound()
 
 	return v
 }
@@ -403,13 +428,13 @@ func (g *gate) restartBlock(fresh approve.FreshLoad) checkRestart {
 
 	switch {
 	case fresh.NotEvaluated != nil:
-		ne := &checkNotEvaluated{Path: fresh.NotEvaluated.Path, Reason: fresh.NotEvaluated.Reason}
+		ne := &checkNotEvaluated{Path: fresh.NotEvaluated.Path, Reason: clipTo(fresh.NotEvaluated.Reason, maxCheckMessage)}
 		if ne.Path == "" {
 			ne.Path = fresh.ProjectPath
 		}
 
 		out.State, out.NotEvaluated = restartNotEvaluated, ne
-		out.Summary = "The restart verdict was not evaluated: " + fresh.NotEvaluated.Error() + ". It makes no claim about whether a restart would start. Run `" + g.lintCommand() + "` in a shell to check the files."
+		out.Summary = "The restart verdict was not evaluated: " + clipTo(fresh.NotEvaluated.Error(), maxCheckMessage) + ". It makes no claim about whether a restart would start. Run `" + g.lintCommand() + "` in a shell to check the files."
 	case fresh.Rules != nil:
 	case fresh.Candidate:
 		out.State = restartWouldNotStart
@@ -460,10 +485,6 @@ func (g *gate) testsBlock(ctx context.Context, fresh approve.FreshLoad) *checkTe
 	}
 
 	out := &checkTests{File: fresh.ProjectPath, TestReport: suite.Run(NewTestJudge(g.invocation))}
-
-	for i := range out.Results {
-		boundTestResult(&out.Results[i])
-	}
 
 	for i, issue := range out.Issues {
 		out.Issues[i] = clipTo(issue, maxCheckMessage)

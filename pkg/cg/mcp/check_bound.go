@@ -1,7 +1,9 @@
 package mcp
 
 import (
+	"encoding/json"
 	"fmt"
+	"reflect"
 	"slices"
 
 	"github.com/ripta/rt/pkg/cg/approve"
@@ -60,11 +62,17 @@ func (o omitted) notes() []string {
 	return notes
 }
 
-// bound cuts every list and every piece of text in a verdict that the candidate rules or the command
+// cut cuts every list and every piece of text in a verdict that the candidate rules or the command
 // list can grow. The deciding rule is never dropped, since it is a field of its own and not a list
 // entry. A cut list says so in NotShown. Lists are copied before their text is cut, because some
 // alias the loaded ruleset and the call's own argv.
-func (v *checkVerdict) bound() {
+func (v *checkVerdict) cut() {
+	if v.isCut {
+		return
+	}
+
+	v.isCut = true
+
 	o := omitted{}
 
 	v.Refusal = clipTo(v.Refusal, maxCheckMessage)
@@ -218,4 +226,104 @@ func boundTestResult(r *approve.TestResult) {
 	r.Expect, r.Sandbox, r.ActualSandbox = clipText(r.Expect), clipText(r.Sandbox), clipText(r.ActualSandbox)
 	r.Status, r.Actual = clipText(r.Status), clipText(r.Actual)
 	r.Command = clipArgv(r.Command)
+}
+
+// bound is the one place a response is cut. Each verdict and test result gets its own bounds, then
+// every string left anywhere in the response is cut to backstopText, so a field that no specific
+// bound names cannot carry a candidate's text out at full length.
+func (o *checkOutput) bound() {
+	for i := range o.Commands {
+		o.Commands[i].Live.cut()
+
+		if o.Commands[i].Restart != nil {
+			o.Commands[i].Restart.cut()
+		}
+	}
+
+	if o.Tests != nil {
+		for i := range o.Tests.Results {
+			boundTestResult(&o.Tests.Results[i])
+		}
+	}
+
+	clipEveryString(reflect.ValueOf(o).Elem())
+}
+
+// clipEveryString cuts each string reachable from v to backstopText bytes. A slice of strings is
+// copied before it is cut, since some alias the call's own argv.
+func clipEveryString(v reflect.Value) {
+	switch v.Kind() {
+	case reflect.String:
+		if v.Len() > backstopText {
+			v.SetString(clipTo(v.String(), backstopText))
+		}
+	case reflect.Pointer:
+		if !v.IsNil() {
+			clipEveryString(v.Elem())
+		}
+	case reflect.Slice:
+		if v.Type().Elem().Kind() == reflect.String {
+			cutStringSlice(v)
+
+			return
+		}
+
+		for i := 0; i < v.Len(); i++ {
+			clipEveryString(v.Index(i))
+		}
+	case reflect.Struct:
+		for i := 0; i < v.NumField(); i++ {
+			if v.Type().Field(i).IsExported() {
+				clipEveryString(v.Field(i))
+			}
+		}
+	}
+}
+
+func cutStringSlice(v reflect.Value) {
+	long := false
+
+	for i := 0; i < v.Len(); i++ {
+		if v.Index(i).Len() > backstopText {
+			long = true
+		}
+	}
+
+	if !long {
+		return
+	}
+
+	cut := reflect.MakeSlice(v.Type(), v.Len(), v.Len())
+	reflect.Copy(cut, v)
+
+	for i := 0; i < cut.Len(); i++ {
+		if cut.Index(i).Len() > backstopText {
+			cut.Index(i).SetString(clipTo(cut.Index(i).String(), backstopText))
+		}
+	}
+
+	v.Set(cut)
+}
+
+// capResponse is the backstop behind every bound. A response whose encoding passes the ceiling is
+// replaced by a small one that says so, since a response that size is of no use to the client and a
+// field-by-field cut can always miss a field.
+func capResponse(out checkOutput, ceiling int, lintCommand string) checkOutput {
+	encoded, err := json.Marshal(out)
+	if err == nil && len(encoded) <= ceiling {
+		return out
+	}
+
+	size := "unknown"
+	if err == nil {
+		size = fmt.Sprintf("%d", len(encoded))
+	}
+
+	text := fmt.Sprintf("The result is %s bytes, over the limit of %d, so it is not returned. Check fewer commands, or run `%s` in a shell.", size, ceiling, lintCommand)
+
+	return checkOutput{
+		Commands: []checkCommand{},
+		Restart:  checkRestart{State: restartNotEvaluated, Summary: text},
+		TooLarge: text,
+	}
 }

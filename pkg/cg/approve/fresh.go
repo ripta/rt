@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"strings"
+
+	"gopkg.in/yaml.v3"
 
 	"github.com/ripta/rt/pkg/cg/model"
 )
@@ -96,15 +99,15 @@ func LoadFresh(ctx context.Context, opts LoadOptions, candidate []byte, hasCandi
 
 	readRules := func(path string) ([]byte, error) { return readGuarded(path, FreshFileLimit) }
 
-	global, globalErr := loadLayer(res.globalPath, res.env, layerGlobal, readRules)
+	global, globalErr := loadFreshLayer(res.globalPath, res.env, layerGlobal, readRules)
 
 	var project Layer
 	var projectErr error
 
 	if hasCandidate {
-		project, projectErr = parseLayer(res.projectPath, candidate, res.env, layerProject)
+		project, projectErr = parseFreshLayer(res.projectPath, candidate, res.env, layerProject)
 	} else {
-		project, projectErr = loadLayer(res.projectPath, res.env, layerProject, readRules)
+		project, projectErr = loadFreshLayer(res.projectPath, res.env, layerProject, readRules)
 	}
 
 	out.Files = append([]RuleFile{{Layer: GlobalLayerLabel, Path: res.globalPath, State: presentState(global.Present || globalErr != nil)}}, res.projectFiles...)
@@ -230,4 +233,104 @@ func resolveDeepest(path string) string {
 
 		rest = filepath.Join(filepath.Base(p), rest)
 	}
+}
+
+// MaxAliasExpansion bounds the text that a document's aliases add beyond its own size, on a fresh
+// load. An alias repeats its target wherever it appears, so a megabyte value aliased two hundred
+// times is two hundred megabytes of text for every message that quotes it. yaml.v3 limits the ratio
+// of aliases to nodes and lets this through.
+//
+// The fresh load serves a caller that does not write the file it reads. A server's own load and
+// `cg lint` read files a person wrote, which may use aliases as they like, and are not held to it.
+// A document with no alias adds nothing, so a large file can never trip it.
+const MaxAliasExpansion = 4 << 20
+
+// aliasNodeWeight is what each node of an expanded alias counts besides its text, so an alias of a
+// large collection of short values counts too.
+const aliasNodeWeight = 16
+
+// loadFreshLayer is loadLayer with the alias bound applied to the bytes it reads.
+func loadFreshLayer(path string, env *tildeEnv, which ruleLayer, read func(string) ([]byte, error)) (Layer, error) {
+	raw, err := read(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return Layer{Path: path, Present: false}, nil
+		}
+
+		return Layer{}, &LayerReadError{Path: path, Err: err}
+	}
+
+	return parseFreshLayer(path, raw, env, which)
+}
+
+// parseFreshLayer is parseLayer with the alias bound applied first, so the messages an expanded
+// value would multiply are never built.
+func parseFreshLayer(path string, raw []byte, env *tildeEnv, which ruleLayer) (Layer, error) {
+	var node yaml.Node
+	if err := yaml.Unmarshal(raw, &node); err == nil {
+		if err := checkAliasExpansion(&node); err != nil {
+			return Layer{}, &layerError{Path: path, Err: err}
+		}
+	}
+
+	return parseLayer(path, raw, env, which)
+}
+
+// checkAliasExpansion refuses a document whose aliases add more than MaxAliasExpansion bytes. It
+// weighs each node once, so a nest of aliases is counted without being walked.
+func checkAliasExpansion(root *yaml.Node) error {
+	weights := map[*yaml.Node]int{}
+
+	var weigh func(n *yaml.Node) int
+	weigh = func(n *yaml.Node) int {
+		if known, ok := weights[n]; ok {
+			return known
+		}
+
+		total := len(n.Value) + aliasNodeWeight
+		if n.Kind == yaml.AliasNode && n.Alias != nil {
+			total += weigh(n.Alias)
+		}
+
+		for _, child := range n.Content {
+			if total > MaxAliasExpansion {
+				break
+			}
+
+			total += weigh(child)
+		}
+
+		weights[n] = total
+
+		return total
+	}
+
+	added := 0
+
+	var walk func(n *yaml.Node)
+	walk = func(n *yaml.Node) {
+		if n.Kind == yaml.AliasNode {
+			if n.Alias != nil {
+				added += weigh(n.Alias)
+			}
+
+			return
+		}
+
+		for _, child := range n.Content {
+			if added > MaxAliasExpansion {
+				return
+			}
+
+			walk(child)
+		}
+	}
+
+	walk(root)
+
+	if added > MaxAliasExpansion {
+		return fmt.Errorf("the document's aliases add more than %d bytes of text. Write the repeated value once", MaxAliasExpansion)
+	}
+
+	return nil
 }
