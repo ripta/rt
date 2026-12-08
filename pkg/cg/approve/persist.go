@@ -509,10 +509,23 @@ func renderDocument(doc *yaml.Node) ([]byte, error) {
 // atomicWrite writes data to path via a temp file in the same directory and a
 // rename, creating the parent directory when absent. The rename keeps concurrent
 // readers and writers from observing a torn file.
+//
+// A symlink at path is followed, so the file it names is replaced and the link stays. An existing
+// file keeps its permission bits. A new file is created 0600.
 func atomicWrite(path string, data []byte) error {
+	path, err := resolveLink(path)
+	if err != nil {
+		return err
+	}
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
 	}
 
 	tmp, err := os.CreateTemp(dir, "approve.yaml.tmp-*")
@@ -520,6 +533,11 @@ func atomicWrite(path string, data []byte) error {
 		return fmt.Errorf("creating tmpfile: %w", err)
 	}
 	tmpPath := tmp.Name()
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("setting tmpfile mode: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)
