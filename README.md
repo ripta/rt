@@ -1104,6 +1104,65 @@ cg rule rm deny --kind prefix -- go test
 - In the JSON of `add` and `rm`, `count` is the number of existing entries the write touched. It is 0 for
   `added` and `unchanged`, the number of entries swapped out for `replaced`, and the number deleted for `removed`.
 
+### Contract for clients
+
+A client that drives `cg rule` or reads a refusal from `cg_run` or `cg_run_many` can depend on what follows. The
+version rule is the same for both surfaces. A change that renames or removes a field, a state, a section, a layer
+label, or a reason code is breaking, and bumps `version`. A field added to an object does not bump it. A client
+ignores fields it does not know.
+
+`cg rule -o json` payloads carry `"version": 1` as their first field. The version covers the three payloads, the
+`files` and `elsewhere` objects inside them, and the flags that `add` and `rm` take.
+
+- `ls` prints `version`, `project_root`, `paths` (`global` and `project`, the files that `add` and `rm` write),
+  `files`, and `rules`. Each entry of `files` has `layer`, `path`, and `state`, which is `loaded`, `absent`, or
+  `shadowed`. Each entry of `rules` has `layer` (`builtin`, `global`, or `project`), `section` (`deny`, `allow`, or
+  `restrict`), and `rule`.
+- A `rule` object has `kind` (`exact`, `prefix`, `wrapper`, `glob`, or `regex`). It has `tokens` for the first
+  three kinds and `pattern` for the other two. It has `message`, `as_basename`, `permit_unsafe_envs`, and `sandbox`
+  when set. Its fields are the ones `add` and `rm` take.
+- `add` and `rm` print `version`, `outcome` (`added`, `unchanged`, `replaced`, or `removed`), `layer`, `section`,
+  `path`, `rule`, `count`, `restart_required`, and `warnings` when there are any.
+- A refused write prints `version`, `error` (`code` and `message`), `layer`, `section`, `path`, and `rule`. It adds
+  `existing` for a conflict, and `elsewhere`, a list of `layer` and `section`, for a rule that `rm` did not find.
+  The code is `conflict`, `not_found`, `lock_timeout`, or `failed`.
+- Exit 0 is success. Exit 1 is a refused or failed change, and its JSON is on stdout. Exit 2 is a bad invocation or
+  a rules file that does not load. It prints no JSON and carries no version.
+
+Every refusal that `cg_run` and `cg_run_many` return ends with one more line, the trailer. The line starts with
+`cg-refusal: ` and holds one line of JSON. It is the last line of the error text. A client reads the last line only.
+Text above it can hold a line with the same prefix, such as a rule's `message`, so a client must not search for one.
+
+```
+cg_run refused: command was declined at the approval prompt
+cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["echo","hi"]]}
+```
+
+- `version` is 1. It has its own number, apart from the `cg rule` payloads. The version rule above applies to it.
+- `argv` is the first refused command and `argvs` lists every refused command in command order. `argv` is always
+  the first entry of `argvs`, and `argvs` is never empty. A command is the one the caller typed, even when a wrapper
+  rule peeled an inner command out of it. A pool that is refused for one command lists that command alone.
+- Quotes, newlines, and U+2028 inside an argument are escaped, so the trailer stays on one line. A byte that is not
+  valid UTF-8 becomes U+FFFD. A long argument appears whole, and appears twice, in `argv` and in `argvs`.
+- `reason` is one of these codes. A client treats a code it does not know as a refusal it cannot classify.
+  - `declined` means the user declined or cancelled an approval prompt. `argvs` lists the declined commands.
+  - `deny` means a deny rule matched.
+  - `restrict` means a restrict rule matched and no allow rule did.
+  - `unsafe_env` means the env override sets a variable that no rule permits.
+  - `no_prompt` means a command needs approval and the client cannot prompt. `argvs` lists the commands that need it.
+  - `sandbox` means the sandbox that a rule names cannot be applied.
+  - `sandbox_declined` means the user would not let a command run without its sandbox, and no plain command was
+    declined. When a call has both kinds of decline, the code is `declined` and `argvs` lists the plain ones.
+  - `stale` means an approval no longer describes the call. The nonce is unknown or expired, the call or the rules
+    changed, or the client left a prompt unanswered. Call the tool again to be prompted afresh. When one prompt is
+    unanswered and another was declined, the refusal is `stale`, and the declined commands appear in neither its
+    text nor its `argvs`.
+  - `tie` means equally specific allow rules disagree about the command.
+  - `internal` means cg failed. It is never a statement about the command.
+- An error that is not a refusal has no trailer. That covers a bad argument, a failure after the command was
+  allowed, a result that reports a start error, the errors of `cg_check` and the verdict text it returns, and a
+  protocol error from a failed prompt.
+
 ### Tests
 
 A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected

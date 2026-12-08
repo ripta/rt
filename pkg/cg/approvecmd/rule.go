@@ -53,6 +53,11 @@ type ruleRemoveOptions struct {
 	Global bool
 }
 
+// ruleJSONVersion is the version of the `cg rule -o json` payloads: the `ls` result, the write
+// result, and the refusal object. A rename or removal of a field, a state, a section, or a layer
+// label is a breaking change and bumps it. A field added to a payload does not.
+const ruleJSONVersion = 1
+
 // ruleJSON is a rule as `cg rule` prints it. It carries the fields `add` and `rm` take, so a
 // listed rule can be fed back as an argv.
 type ruleJSON struct {
@@ -80,6 +85,7 @@ type ruleListPaths struct {
 
 // ruleListResult is the `cg rule ls -o json` payload.
 type ruleListResult struct {
+	Version     int                `json:"version"`
 	ProjectRoot string             `json:"project_root"`
 	Paths       ruleListPaths      `json:"paths"`
 	Files       []approve.RuleFile `json:"files"`
@@ -89,6 +95,7 @@ type ruleListResult struct {
 // ruleWriteResult is the `cg rule add` and `cg rule rm` payload for a write that went through,
 // including an add that changed nothing.
 type ruleWriteResult struct {
+	Version         int      `json:"version"`
 	Outcome         string   `json:"outcome"`
 	Layer           string   `json:"layer"`
 	Section         string   `json:"section"`
@@ -114,6 +121,7 @@ type ruleErrorJSON struct {
 
 // ruleRefusal is the `-o json` payload of a write that failed. It goes to stdout with exit 1.
 type ruleRefusal struct {
+	Version   int                    `json:"version"`
 	Error     ruleErrorJSON          `json:"error"`
 	Layer     string                 `json:"layer"`
 	Section   string                 `json:"section"`
@@ -412,6 +420,7 @@ func (opts *ruleListOptions) run(cmd *cobra.Command) error {
 
 	if opts.Output == "json" {
 		res := ruleListResult{
+			Version:     ruleJSONVersion,
 			ProjectRoot: root,
 			Paths:       ruleListPaths{Global: absPath(store.Global.Path), Project: absPath(store.Project.Path)},
 			Files:       files,
@@ -574,6 +583,7 @@ func reportRuleWrite(cmd *cobra.Command, output, layer string, section approve.S
 
 	if output == "json" {
 		return writeJSON(cmd.OutOrStdout(), ruleWriteResult{
+			Version:         ruleJSONVersion,
 			Outcome:         string(res.Outcome),
 			Layer:           layer,
 			Section:         string(section),
@@ -607,6 +617,7 @@ func reportRuleWrite(cmd *cobra.Command, output, layer string, section approve.S
 // reportRuleRefusal prints a write that Add or Remove refused, and returns exit code 1.
 func reportRuleRefusal(cmd *cobra.Command, output, layer string, section approve.Section, rule approve.Rule, res approve.WriteResult, err error, verb string) error {
 	refusal := ruleRefusal{
+		Version: ruleJSONVersion,
 		Error:   ruleErrorJSON{Code: ruleCodeFailed, Message: err.Error()},
 		Layer:   layer,
 		Section: string(section),

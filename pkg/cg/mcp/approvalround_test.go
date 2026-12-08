@@ -575,6 +575,7 @@ func TestApprovalRound(t *testing.T) {
 				if !strings.Contains(err.Error(), test.WantErrWarning) {
 					t.Errorf("retry error = %q, want it to carry the remember warning %q", err, test.WantErrWarning)
 				}
+				assertWarningAboveTrailer(t, err.Error(), test.WantErrWarning)
 			} else if err != nil {
 				t.Fatalf("retry: %v", err)
 			}
@@ -1139,7 +1140,8 @@ func TestApprovalRoundStaleRefusalReadsReasonFirst(t *testing.T) {
 	moved.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
 	_, err = g.check(moved)
-	want := "cg_run refused: the command now resolves to a different executable than the one that was shown; call the tool again to be prompted afresh"
+	want := "cg_run refused: the command now resolves to a different executable than the one that was shown; call the tool again to be prompted afresh\n" +
+		`cg-refusal: {"version":1,"reason":"stale","argv":["echo","hi"],"argvs":[["echo","hi"]]}`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}

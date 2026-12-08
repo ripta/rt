@@ -22,6 +22,7 @@ stderr 'cannot add rule:'
 stderr '--kind is required'
 
 exec cg rule ls -o json --project-root $WORK/proj
+stdout '"version": 1'
 stdout '"kind": "prefix"'
 
 exec cg rule rm allow --kind prefix --project-root $WORK/proj -- git status

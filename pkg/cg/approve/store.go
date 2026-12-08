@@ -124,6 +124,9 @@ const (
 )
 
 // RuleFile is one rules file candidate and what became of it. Layer is a layer label.
+//
+// It is part of the versioned `cg rule` JSON. A rename of a JSON tag, a state string, or a layer
+// label is a breaking change.
 type RuleFile struct {
 	Layer string        `json:"layer"`
 	Path  string        `json:"path"`

@@ -338,7 +338,7 @@ func (g *gate) wholeVerdict(p policy, call approvalCall, scope string) checkVerd
 	}
 
 	if d.Err != nil {
-		v.Refusal = d.Err.Error()
+		v.Refusal = refusalText(d.Err)
 	}
 
 	if d.Kind == decisionPrompt || d.Kind == decisionFailClosed {

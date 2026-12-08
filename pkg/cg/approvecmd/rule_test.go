@@ -256,6 +256,9 @@ func TestRuleErrorMapping(t *testing.T) {
 			if got.Error.Code != test.Code {
 				t.Errorf("code = %q, want %q", got.Error.Code, test.Code)
 			}
+			if got.Version != ruleJSONVersion || ruleJSONVersion != 1 {
+				t.Errorf("version = %d, want %d, the version the contract documents", got.Version, ruleJSONVersion)
+			}
 		})
 	}
 }
@@ -581,6 +584,7 @@ func TestRuleAddJSON(t *testing.T) {
 	}
 
 	want := fmt.Sprintf(`{
+  "version": 1,
   "outcome": "added",
   "layer": "project",
   "section": "deny",
@@ -612,6 +616,7 @@ func TestRuleRemoveJSON(t *testing.T) {
 	}
 
 	want := fmt.Sprintf(`{
+  "version": 1,
   "outcome": "removed",
   "layer": "project",
   "section": "allow",
@@ -639,6 +644,7 @@ func TestRuleConflictAndNotFoundJSON(t *testing.T) {
 	}
 
 	wantConflict := fmt.Sprintf(`{
+  "version": 1,
   "error": {
     "code": "conflict",
     "message": "the project deny rules %[1]s already hold prefix [go] with different fields (message \"old\")"
@@ -672,6 +678,7 @@ func TestRuleConflictAndNotFoundJSON(t *testing.T) {
 	}
 
 	wantMissing := fmt.Sprintf(`{
+  "version": 1,
   "error": {
     "code": "not_found",
     "message": "no deny rule prefix [git] in the project rules %[1]s; the same rule is in: project allow"
@@ -732,6 +739,9 @@ func TestRuleListJSON(t *testing.T) {
 	var res ruleListResult
 	decodeJSON(t, got.Stdout, &res)
 
+	if res.Version != 1 {
+		t.Errorf("version = %d, want 1", res.Version)
+	}
 	if res.ProjectRoot != env.Root || res.Paths.Global != env.global() || res.Paths.Project != env.project() {
 		t.Errorf("root and paths = %q, %+v", res.ProjectRoot, res.Paths)
 	}

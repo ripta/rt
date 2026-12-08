@@ -90,7 +90,9 @@ var (
 // token names no program or argument, so the rule could only be a mistake.
 var ErrEmptyToken = errors.New("a rule token must not be empty")
 
-// RuleLocation is a place a rule exists, for the hint a failed remove gives.
+// RuleLocation is a place a rule exists, for the hint a failed remove gives. It is part of the
+// versioned `cg rule` JSON, so a rename of a JSON tag, a section string, or a layer label is a
+// breaking change.
 type RuleLocation struct {
 	Layer   string  `json:"layer"`
 	Section Section `json:"section"`

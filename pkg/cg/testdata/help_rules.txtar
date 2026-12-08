@@ -3,6 +3,7 @@ stdout 'approval rules that `cg mcp` applies'
 stdout 'The most specific rule decides'
 stdout 'Sandboxes'
 stdout 'cg rule add'
+stdout 'cg-refusal:'
 ! stdout 'cg-rules'
 ! stdout '`enc`'
 

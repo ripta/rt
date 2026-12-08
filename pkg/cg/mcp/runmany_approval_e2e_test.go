@@ -250,7 +250,8 @@ var poolDeclineTests = []poolDeclineTest{
 			"printf b": decline(),
 			"true c":   accept(map[string]any{"remember": false}),
 		},
-		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b",
+		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["printf","b"],"argvs":[["printf","b"]]}`,
 	},
 	{
 		Name: "several declines name every command in command order",
@@ -259,7 +260,8 @@ var poolDeclineTests = []poolDeclineTest{
 			"printf b": accept(map[string]any{"remember": false}),
 			"true c":   cancel(),
 		},
-		WantRefusal: "cg_run_many refused: 2 commands were declined at the approval prompt\n  echo a\n  true c",
+		WantRefusal: "cg_run_many refused: 2 commands were declined at the approval prompt\n  echo a\n  true c\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["echo","a"],"argvs":[["echo","a"],["true","c"]]}`,
 	},
 	{
 		Name: "an accepted remember is persisted despite a decline",
@@ -268,8 +270,9 @@ var poolDeclineTests = []poolDeclineTest{
 			"printf b": decline(),
 			"true c":   accept(map[string]any{"remember": false}),
 		},
-		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b",
-		WantFile:    []string{"exact: [echo, a]"},
+		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["printf","b"],"argvs":[["printf","b"]]}`,
+		WantFile: []string{"exact: [echo, a]"},
 	},
 }
 
@@ -343,6 +346,7 @@ func TestRunManyDeclineCarriesRememberWarning(t *testing.T) {
 			if !strings.HasPrefix(refusal, want) || !strings.Contains(refusal, "changed on disk") {
 				t.Errorf("refusal = %q, want it to start with %q and name the changed file", refusal, want)
 			}
+			assertWarningAboveTrailer(t, refusal, "skipping remember: ")
 
 			assertCaptureRootEmpty(t)
 		})
