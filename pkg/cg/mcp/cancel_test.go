@@ -345,12 +345,59 @@ func TestHandleCancelEscalationFired(t *testing.T) {
 	waitDone(t, run, 5*time.Second)
 }
 
+// cleanExitOnTermChild traps TERM and exits cleanly. The loop is a builtin on purpose. A shell defers
+// its trap until the foreground command finishes. A forked sleep that starts after the signal never
+// sees it, so the shell would sit out the full sleep. The builtin loop forks nothing, so the trap
+// runs as soon as the signal lands.
+const cleanExitOnTermChild = `trap "exit 0" TERM; echo ready; while :; do :; done`
+
+// TestCleanExitOnTermChildHonorsImmediateTerm signals the child's process group as soon as it prints
+// ready. It catches a child shape whose trap can be deferred past the escalation window. The
+// deferral is a narrow race, so the repeat count makes it near-certain on a deferring child. It
+// proves nothing about the product code.
+func TestCleanExitOnTermChildHonorsImmediateTerm(t *testing.T) {
+	for i := 0; i < 20; i++ {
+		cmd := exec.Command("sh", "-c", cleanExitOnTermChild)
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatalf("StdoutPipe: %v", err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatalf("starting child: %v", err)
+		}
+		pgid := cmd.Process.Pid
+
+		buf := make([]byte, 16)
+		if _, err := stdout.Read(buf); err != nil {
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			_ = cmd.Wait()
+			t.Fatalf("iteration %d: reading ready: %v", i, err)
+		}
+		_ = syscall.Kill(-pgid, syscall.SIGTERM)
+
+		exited := make(chan struct{})
+		go func() {
+			_ = cmd.Wait()
+			close(exited)
+		}()
+
+		select {
+		case <-exited:
+		case <-time.After(500 * time.Millisecond):
+			_ = syscall.Kill(-pgid, syscall.SIGKILL)
+			<-exited
+			t.Fatalf("iteration %d: child did not exit within 500ms of an immediate TERM", i)
+		}
+	}
+}
+
 func TestHandleCancelEscalationNotNeeded(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	reg := newRunRegistry()
 	// The shell exits cleanly on TERM, so escalation should never fire.
-	run := startCancelRun(t, reg, "sh", "-c", `trap "exit 0" TERM; echo ready; sleep 30`)
+	run := startCancelRun(t, reg, "sh", "-c", cleanExitOnTermChild)
 	waitReady(t, run, 2*time.Second)
 
 	_, out, err := handleCancel(context.Background(), reg, cancelInput{
