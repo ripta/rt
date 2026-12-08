@@ -519,7 +519,7 @@ func TestCheckReportsOnlyTheEvaluatedProjectFilesTests(t *testing.T) {
 	g := &gate{store: store}
 
 	out := mustCheck(t, g, checkCaps{}, checkInput{Commands: [][]string{{"ls"}}})
-	if out.Tests == nil || out.Tests.Count != 1 || len(out.Tests.Issues) != 0 || out.Tests.Evaluated || out.Tests.File != filepath.Join(root, ".cg.yaml") {
+	if out.Tests == nil || out.Tests.Count != 1 || len(out.Tests.Issues) != 0 || !out.Tests.Evaluated || out.Tests.Passed != 1 || out.Tests.File != filepath.Join(root, ".cg.yaml") {
 		t.Errorf("tests = %+v, want the project file's one entry, with the global file's problem unreported", out.Tests)
 	}
 
@@ -548,7 +548,7 @@ func TestCheckMalformedTestsNeverChangeTheRestartVerdict(t *testing.T) {
 
 		out := mustCheck(t, g, checkCaps{}, withBad)
 
-		if !out.Restart.wouldStart() || out.Tests == nil || len(out.Tests.Issues) != 1 || !strings.Contains(out.Tests.Issues[0], `expect "allow"`) {
+		if !out.Restart.wouldStart() || out.Tests == nil || !out.Tests.Evaluated || len(out.Tests.Issues) != 1 || !strings.Contains(out.Tests.Issues[0], `expect "allow"`) {
 			t.Fatalf("%s: restart %+v tests %+v, want the test issue and a restart that starts", name, out.Restart, out.Tests)
 		}
 

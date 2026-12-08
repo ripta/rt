@@ -291,6 +291,7 @@ type LayerDiagnosis struct {
 	Files    []RuleFile
 
 	layer   Layer
+	kind    ruleLayer
 	root    string
 	tilde   *tildeEnv
 	backend sandboxBackend
@@ -330,6 +331,7 @@ func Diagnose(opts LoadOptions) (global, project LayerDiagnosis, err error) {
 	}
 
 	backend := newSandboxBackend(opts)
+	backend.probe = memoizeProbe(backend.probe)
 
 	return diagnoseLayer(res.globalPath, res, layerGlobal, backend, nil),
 		diagnoseLayer(res.projectPath, res, layerProject, backend, res.projectFiles),
@@ -352,6 +354,7 @@ func diagnoseLayer(path string, res *resolution, which ruleLayer, backend sandbo
 		Warnings: documentWarnings(layer.Doc),
 		Files:    files,
 		layer:    layer,
+		kind:     which,
 		root:     res.projectRoot,
 		tilde:    res.env,
 		backend:  backend,
@@ -385,6 +388,10 @@ type MergedDiagnosis struct {
 	Issues       error
 	Unchecked    []string
 	Warnings     []Warning
+
+	// rules is the merged ruleset when both layers were checked together. It is nil when the pass
+	// was skipped, failed, or ran on one layer alone.
+	rules *Ruleset
 }
 
 // DiagnoseMerged reports what only the merge can find: a rule naming a sandbox that neither file
@@ -415,6 +422,10 @@ func DiagnoseMerged(global, project LayerDiagnosis) MergedDiagnosis {
 	}
 
 	out := MergedDiagnosis{CheckedAlone: lone, Warnings: rs.coverageWarnings()}
+	if lone == "" {
+		out.rules = rs
+	}
+
 	for _, err := range unchecked {
 		out.Unchecked = append(out.Unchecked, err.Error())
 	}
@@ -472,13 +483,27 @@ func parseLayer(path string, raw []byte, env *tildeEnv, which ruleLayer) (Layer,
 // restrict from either layer.
 //
 // With lenient set, a rule that names a sandbox no loaded file defines comes back in unchecked
-// instead of failing the build. The caller lenient-builds only when a layer could not be read, so
-// that layer may define the sandbox.
+// instead of failing the build. The caller lenient-builds only to check a layer whose partner could
+// not be read, or to judge a file's own tests, so the other file may define the sandbox.
 //
-// No path that serves a verdict or holds a live ruleset may pass true. An undefined sandbox must
-// fail a real load.
+// A lenient ruleset must never gate a run, and no path that serves a live verdict may pass true. An
+// undefined sandbox must fail a real load. A lenient ruleset still refuses the undefined name when
+// the gate judges a command, so a rule naming it never reads as a pass under that name.
 func buildRuleset(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend, lenient bool) (rs *Ruleset, unchecked []error, err error) {
-	rs = &Ruleset{Mode: ModeEnforce, checkoutAlias: newCheckoutAlias(projectRoot), projectRoot: projectRoot, tilde: env}
+	rs = assembleRules(global, project, projectRoot, env)
+
+	sandboxes, unchecked, err := freezeSandboxes(global, project, projectRoot, env, backend, lenient)
+	if err != nil {
+		return nil, nil, err
+	}
+	rs.Sandboxes = sandboxes
+
+	return rs, unchecked, nil
+}
+
+// assembleRules merges the layers' mode and rules, and leaves the sandboxes for the caller to freeze.
+func assembleRules(global, project Layer, projectRoot string, env *tildeEnv) *Ruleset {
+	rs := &Ruleset{Mode: ModeEnforce, checkoutAlias: newCheckoutAlias(projectRoot), projectRoot: projectRoot, tilde: env}
 
 	if global.Doc != nil && global.Doc.Mode != "" {
 		rs.Mode = global.Doc.Mode
@@ -509,13 +534,7 @@ func buildRuleset(global, project Layer, projectRoot string, env *tildeEnv, back
 		compileMatch(&rs.Restrict[i], projectRoot)
 	}
 
-	sandboxes, unchecked, err := freezeSandboxes(global, project, projectRoot, env, backend, lenient)
-	if err != nil {
-		return nil, nil, err
-	}
-	rs.Sandboxes = sandboxes
-
-	return rs, unchecked, nil
+	return rs
 }
 
 // appendLayer appends src to dst and marks each appended rule with the layer it came from.

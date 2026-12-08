@@ -903,10 +903,10 @@ warnings still exits 0.
 `cg lint` checks each file on its own first, then the merged rules. When one file cannot be
 read, as in a shell that may not read `~/.config`, it reports that file as unreadable and
 exits 1. It still checks the other file alone: its schema, its sandbox definitions and profiles,
-and its single-rule warnings. A rule that names a sandbox the readable file does not define is
+its single-rule warnings, and its `tests:`. A rule that names a sandbox the readable file does not define is
 listed as unchecked, since the unreadable file may define it. In JSON output the read error is
 the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
-with `merged.unchecked`.
+with `merged.unchecked`. Each layer's tests are in its `tests` field.
 
 The `cg_check` tool reports what `cg_run` decides for a list of commands, without running them.
 Each command gets two verdicts. The live verdict is what `cg_run` decides now, from the rules the
@@ -922,9 +922,8 @@ them. A rules file or profile that is not a regular file, a file over its size b
 sandbox definitions, or a call that ended makes the restart side come back as `not_evaluated`, with
 the path and the reason. It then says nothing about whether a restart would start, and `cg lint` in
 a shell checks the files. The tool never writes a file and never prompts. Its `tests` field reports
-the project file's `tests:` section: how many entries parsed, what is wrong with any that did not,
-and in `evaluated` whether their verdicts were checked. A list of problems stops at 50 and counts
-the rest.
+the `tests:` section of the project file it evaluates, and never the global file's. See "Tests" below.
+A list of problems stops at 50 and counts the rest.
 
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.
@@ -1044,6 +1043,67 @@ allow:
   run with the probe's message.
 - `cg check` runs the probe in its own shell, so it labels the result as that shell's state. The
   server probes its own process at start, and the two can differ.
+
+### Tests
+
+A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected
+to give each. It guards an edit: a later change that widens or narrows a rule makes a test fail.
+`version: 1` and `version: 2` files both take it. Nothing writes the section but you.
+
+```yaml
+tests:
+  - command: [go, test, ./...]
+    expect: run
+    sandbox: go
+  - shell: git status && git diff
+    expect: run
+  - command: [git, push]
+    expect: refuse
+  - command: [./scripts/release]
+    cwd: tools
+    env: {CI: "1"}
+    expect: prompt
+```
+
+- An entry has `command`, an argv list, or `shell`, a string that is parsed as Bash. It has `expect`,
+  one of `run`, `refuse`, or `prompt`. It may also have `cwd`, `env`, and `sandbox`.
+- `cwd` is the working directory the command resolves against. An omitted one is the project root,
+  and a relative one joins the project root, so a test gives the same answer from any directory. A
+  leading `~` expands. `env` is checked for dangerous variables, as `cg check --env` does.
+- A test is judged on its own file plus the built-in denies, under that file's own `mode`. The other
+  file never decides it, so a committed test passes for a teammate and in CI. The decision is the
+  one `cg_run` makes. A refusal because a sandbox cannot be applied never counts as `expect: refuse`.
+- When the merged rules on this machine decide differently, the test still passes or fails on its own
+  file. Its result carries a note that names the cause, such as the global file's mode or a rule in
+  the global file.
+- A test that names no `sandbox` fails when the command runs under one. Name the sandbox the rule
+  selects. A test that names a different sandbox fails too.
+  A `sandbox` on a test that expects `refuse` or `prompt` is ignored.
+- A test is skipped, with the reason, when a sandbox with the matching name cannot be settled here.
+  That is a sandbox defined only in the other file, a platform with no block for it, cg running
+  inside another sandbox, a profile whose probe did not say it applies, an executable that did not
+  resolve, or a profile that `cg_check` did not check because the rules would not load. A skipped
+  test never changes the exit code.
+- A `shell` test judges every command the string runs and compares only the aggregate: any refusal
+  refuses, else any prompt prompts, else it runs. A string of one command is judged as a `command`.
+  A `sandbox` on a string that runs more than one command is an error. When the aggregate is `run`
+  and a command's sandbox cannot be applied here, the test is skipped and names that command. A
+  string of several commands never compares sandbox names, so it cannot catch a rule that gains or
+  loses a sandbox. Write a `command` test with `sandbox` for that.
+- A command resolves through the host's `PATH`, as the gate does. Use an absolute first token when
+  a test needs one resolution.
+- `cg lint` runs the tests of each readable file on its own, and exits 1 when a verdict does not
+  match or an entry is malformed. It names the test, the expected verdict, and the actual one. With
+  `-o json`, each layer has a `tests` field with its counts, its problems, and a result for each
+  entry.
+- `cg_check` reports the tests of the project file or candidate it evaluates. It judges at most 100
+  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts the command,
+  shell string, reason, and note it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
+  It reads no profile
+  beyond what the restart verdict already checked. When the restart side is `not_evaluated`, no test
+  is judged. A project file outside the project tree has its tests counted and not judged.
+- `cg mcp` never runs the tests and never validates the section. A failing or malformed test does not
+  stop the server or change a rule. Remember keeps the section when it writes the project file.
 <!-- cg-rules:end -->
 
 

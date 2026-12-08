@@ -14,6 +14,7 @@ import (
 // the gate's own tests, so cg_check is held to what those tests pin cg_run to.
 type equalityCase struct {
 	Name  string
+	Env   map[string]string
 	Build func(t *testing.T) (*gate, []string)
 }
 
@@ -71,6 +72,7 @@ func equalityCases() []equalityCase {
 			},
 			equalityCase{
 				Name: "an env override the gate refuses" + suffix,
+				Env:  map[string]string{"LD_PRELOAD": "evil.so"},
 				Build: func(t *testing.T) (*gate, []string) {
 					return newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n", blindly), []string{"echo", "hi"}
 				},
@@ -176,10 +178,7 @@ func TestCheckLiveEqualsRunAcrossGateFixtures(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				g, argv := test.Build(t)
 
-				env := map[string]string(nil)
-				if strings.HasPrefix(test.Name, "an env override") {
-					env = map[string]string{"LD_PRELOAD": "evil.so"}
-				}
+				env := test.Env
 
 				caps := checkCaps{CanPrompt: canPrompt, MultiRound: true}
 
@@ -216,10 +215,7 @@ func TestCheckLiveEqualsRestartWithNoFileChange(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				g, argv := test.Build(t)
 
-				env := map[string]string(nil)
-				if strings.HasPrefix(test.Name, "an env override") {
-					env = map[string]string{"LD_PRELOAD": "evil.so"}
-				}
+				env := test.Env
 
 				out, err := handleCheck(context.Background(), g, runOrigin{}, checkCaps{CanPrompt: canPrompt, MultiRound: true}, checkInput{Commands: [][]string{argv}, Env: env})
 				if err != nil {

@@ -153,7 +153,7 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 		results[i].Sandbox = sandboxInfoFor(store.Ruleset(), verdicts[i])
 	}
 
-	aggregate := aggregateDecision(verdicts)
+	aggregate := approve.AggregateDecision(verdicts)
 
 	warnings := approve.WarningMessages(store.Warnings())
 
@@ -195,7 +195,7 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 // resolveCommands turns the command-line invocation into one or more argv
 // slices to evaluate. Without --shell, args is used as a single argv
 // unchanged. With --shell, args must hold exactly one shell command string,
-// which extractShellCommands parses and walks for every command it contains.
+// which approve.ShellCommands parses and walks for every command it contains.
 func (opts *checkOptions) resolveCommands(cmd *cobra.Command, args []string) (commands [][]string, shellSrc string, err error) {
 	if !opts.Shell {
 		if len(args) == 0 {
@@ -211,7 +211,7 @@ func (opts *checkOptions) resolveCommands(cmd *cobra.Command, args []string) (co
 	}
 	shellSrc = args[0]
 
-	commands, parseErr := extractShellCommands(shellSrc)
+	commands, parseErr := approve.ShellCommands(shellSrc)
 	if parseErr != nil {
 		fmt.Fprintf(cmd.ErrOrStderr(), "parsing shell command: %v\n", parseErr)
 		return nil, "", &model.ExitError{Code: 2}
@@ -222,24 +222,6 @@ func (opts *checkOptions) resolveCommands(cmd *cobra.Command, args []string) (co
 	}
 
 	return commands, shellSrc, nil
-}
-
-// aggregateDecision reduces per-command verdicts to one overall decision for
-// --shell: any refusal refuses, else any prompt prompts, else it runs. This
-// mirrors the deny > allow > restrict > prompt precedence Match already
-// applies within a single command, extended across the commands a shell
-// string contains.
-func aggregateDecision(verdicts []approve.Verdict) approve.Decision {
-	agg := approve.DecisionRun
-	for _, v := range verdicts {
-		switch v.Decision {
-		case approve.DecisionRefuse:
-			return approve.DecisionRefuse
-		case approve.DecisionPrompt:
-			agg = approve.DecisionPrompt
-		}
-	}
-	return agg
 }
 
 // checkResultFrom builds the JSON payload for a verdict.
@@ -463,7 +445,7 @@ func chainRuleLabel(cl approve.ChainLayer) string {
 // writeCheckShellText renders the aggregate decision for the original shell
 // string, followed by each extracted command's own verdict via writeCheckText.
 func writeCheckShellText(w io.Writer, shellSrc string, commands [][]string, verdicts []approve.Verdict, explained [][]approve.LayerMatches, results []checkResult, projectPath string) {
-	fmt.Fprintf(w, "%s: %s\n", decisionString(aggregateDecision(verdicts)), shellSrc)
+	fmt.Fprintf(w, "%s: %s\n", decisionString(approve.AggregateDecision(verdicts)), shellSrc)
 
 	for i, argv := range commands {
 		fmt.Fprintf(w, "\n[%d] ", i+1)

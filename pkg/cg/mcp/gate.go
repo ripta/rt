@@ -397,6 +397,20 @@ func (g *gate) permitted(p policy, call approvalCall, verdicts []approve.Verdict
 	return out, nil
 }
 
+// sandboxRefusal is a refusal because the sandbox a rule names cannot be applied. It carries the
+// refusal's text unchanged and says whether the cause is the rules or the machine, so a test reads
+// the cause without parsing text.
+type sandboxRefusal struct {
+	msg  string
+	kind approve.SandboxBlock
+}
+
+func (e *sandboxRefusal) Error() string { return e.msg }
+
+func newSandboxRefusal(kind approve.SandboxBlock, format string, args ...any) error {
+	return &sandboxRefusal{msg: fmt.Sprintf(format, args...), kind: kind}
+}
+
 // sandboxFor works out what a verdict's sandbox asks of the run, and refuses a command whose
 // sandbox cannot be applied. A rule that names a sandbox never runs without it, except through
 // already_sandboxed: run, or an ask the user approves.
@@ -413,18 +427,18 @@ func (g *gate) sandboxFor(p policy, tool string, v approve.Verdict, resolved *mo
 
 	sb, ok := p.rules.Sandbox(name)
 	if !ok {
-		return sandboxPlan{}, fmt.Errorf("%s refused: the rule that allows the command names sandbox %q, which is not defined", tool, name)
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockUndefined, "%s refused: the rule that allows the command names sandbox %q, which is not defined", tool, name)
 	}
 
 	if sb.Seatbelt == nil {
-		return sandboxPlan{}, fmt.Errorf("%s refused: the rule that allows the command names sandbox %q, which has no block for this platform (%s). It defines: %s",
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: the rule that allows the command names sandbox %q, which has no block for this platform (%s). It defines: %s",
 			tool, name, runtime.GOOS, strings.Join(sb.Declared, ", "))
 	}
 
 	switch sb.Seatbelt.Class {
 	case model.SandboxApplies:
 		if resolved == nil || resolved.Resolved == "" {
-			return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q needs the command's executable path, and it did not resolve", tool, name)
+			return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q needs the command's executable path, and it did not resolve", tool, name)
 		}
 
 		return sandboxPlan{Sandbox: sb}, nil
@@ -442,7 +456,7 @@ func (g *gate) sandboxFor(p policy, tool string, v approve.Verdict, resolved *mo
 			reported = fmt.Sprintf(" (the profile check at load reported: %s)", sb.Seatbelt.ProbeStderr)
 		}
 
-		return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q cannot be applied because cg is already inside another sandbox, which Seatbelt cannot nest%s. "+
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q cannot be applied because cg is already inside another sandbox, which Seatbelt cannot nest%s. "+
 			"already_sandboxed is %s for it; set already_sandboxed to run or ask in %s to run the command without the profile",
 			tool, name, reported, sb.Seatbelt.AlreadySandboxed, sb.File)
 	}
@@ -452,7 +466,7 @@ func (g *gate) sandboxFor(p policy, tool string, v approve.Verdict, resolved *mo
 		classified = ": " + sb.Seatbelt.ProbeStderr
 	}
 
-	return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q cannot be applied: the profile check at load classified it as %s%s",
+	return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q cannot be applied: the profile check at load classified it as %s%s",
 		tool, name, sb.Seatbelt.Class, classified)
 }
 

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -143,6 +144,31 @@ func (b sandboxBackend) readProfile(path string) ([]byte, error) {
 	}
 
 	return os.ReadFile(path)
+}
+
+// memoizeProbe wraps a probe so one profile text with one set of defines is probed once. A lint run
+// builds each layer's sandboxes twice, once for the merged pass and once for the layer's own tests,
+// and a probe costs a sandbox-exec.
+func memoizeProbe(probe func(profile string, defines []string) model.SandboxProbe) func(profile string, defines []string) model.SandboxProbe {
+	var mu sync.Mutex
+
+	seen := map[string]model.SandboxProbe{}
+
+	return func(profile string, defines []string) model.SandboxProbe {
+		key := strings.Join(append([]string{profile}, defines...), "\x00")
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		if got, ok := seen[key]; ok {
+			return got
+		}
+
+		got := probe(profile, defines)
+		seen[key] = got
+
+		return got
+	}
 }
 
 func newSandboxBackend(opts LoadOptions) sandboxBackend {

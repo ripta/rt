@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"unicode/utf8"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -120,25 +121,27 @@ type checkIssue struct {
 	Message string `json:"message"`
 }
 
-// checkTests reports the tests of the project file the restart verdict evaluates. Count is the
-// entries that parsed. Evaluated says whether their verdicts were checked, so an empty Results is
-// never read as every test passing.
+// checkTests reports the tests of the project file the restart verdict evaluates. The embedded
+// report says how many entries parsed and whether their verdicts were checked, so an empty list of
+// results is never read as every test passing.
 type checkTests struct {
-	File      string            `json:"file"`
-	Count     int               `json:"count"`
-	Evaluated bool              `json:"evaluated"`
-	Issues    []string          `json:"issues,omitempty"`
-	Results   []checkTestResult `json:"results,omitempty"`
+	File string `json:"file"`
+
+	approve.TestReport
 }
 
-// checkTestResult is the outcome of one test entry.
-type checkTestResult struct {
-	Line   int    `json:"line"`
-	Expect string `json:"expect"`
-	Status string `json:"status"`
-	Actual string `json:"actual,omitempty"`
-	Note   string `json:"note,omitempty"`
-}
+// The bounds on the tests one call evaluates. The entries are the gated agent's own text when a
+// candidate carries them. Each command costs a lookup of its executable, and the rules are matched
+// in memory, so these keep a call's work small and fixed.
+const (
+	maxCheckTests         = maxPoolCommands
+	maxCheckShellCommands = 20
+)
+
+// maxCheckTestText caps each piece of text a judged test echoes back: its command, its shell
+// string, and the reason and note. Without it a 1 MiB candidate comes back as a response of
+// about the same size. The line stays, so the entry is still findable in the candidate.
+const maxCheckTestText = 200
 
 // checkCaps is what the calling client can do. The restart verdict uses the same capabilities as the
 // live one, since only the ruleset differs between them.
@@ -246,7 +249,7 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 		}
 	}
 
-	out.Tests = g.testsBlock(fresh)
+	out.Tests = g.testsBlock(ctx, fresh)
 
 	return out, nil
 }
@@ -412,33 +415,78 @@ func (g *gate) lintCommand() string {
 	return "cg lint"
 }
 
-// testsBlock reports the tests section of the project file the restart verdict evaluates. It
-// validates each entry's shape and checks no verdict. A project file outside the project tree gets a
-// count of its test problems and none of their text.
-func (g *gate) testsBlock(fresh approve.FreshLoad) *checkTests {
-	if fresh.ProjectSource == nil {
+// testsBlock reports the tests section of the project file the restart verdict evaluates, and checks
+// each against the file's own rules with the gate's own decision. It reads and probes nothing beyond
+// what the restart load did. A project file outside the project tree gets a count of its test
+// problems and no text, and no command of its is judged or quoted.
+func (g *gate) testsBlock(ctx context.Context, fresh approve.FreshLoad) *checkTests {
+	suite, ok := fresh.ProjectTests(approve.TestLimits{
+		MaxEntries:       maxCheckTests,
+		MaxShellCommands: maxCheckShellCommands,
+		Stopped:          func() bool { return ctx.Err() != nil },
+	})
+	if !ok {
 		return nil
 	}
 
-	entries, errs := approve.ParseTests(fresh.ProjectSource)
-	out := &checkTests{File: fresh.ProjectPath, Count: len(entries)}
+	if fresh.OutsideTree && !fresh.Candidate {
+		shape := suite.Shape()
+		out := &checkTests{File: fresh.ProjectPath, TestReport: approve.TestReport{
+			Count:        shape.Count,
+			NotEvaluated: "the project rules file resolves outside the project tree, so its tests were not evaluated or quoted. Run `" + g.lintCommand() + "` in a shell to check them",
+		}}
 
-	switch {
-	case len(errs) == 0:
-	case fresh.OutsideTree && !fresh.Candidate:
-		out.Issues = []string{fmt.Sprintf("%d problems in the tests section are not quoted, since the project rules file resolves outside the project tree. Run `%s` in a shell to read them", len(errs), g.lintCommand())}
-	default:
-		out.Issues = approve.IssueMessages(errors.Join(errs...))
-
-		if len(out.Issues) > maxCheckIssues {
-			more := len(out.Issues) - maxCheckIssues
-			out.Issues = append(out.Issues[:maxCheckIssues], fmt.Sprintf("%d more issues are not shown", more))
+		if len(shape.Issues) > 0 {
+			out.Issues = []string{fmt.Sprintf("%d problems in the tests section are not quoted, since the project rules file resolves outside the project tree. Run `%s` in a shell to read them", len(shape.Issues), g.lintCommand())}
 		}
+
+		return out
 	}
 
-	if len(entries) == 0 && len(errs) == 0 {
-		return nil
+	out := &checkTests{File: fresh.ProjectPath, TestReport: suite.Run(NewTestJudge(g.invocation))}
+
+	for i := range out.Results {
+		boundTestResult(&out.Results[i])
+	}
+
+	if len(out.Issues) > maxCheckIssues {
+		more := len(out.Issues) - maxCheckIssues
+		out.Issues = append(out.Issues[:maxCheckIssues], fmt.Sprintf("%d more issues are not shown", more))
 	}
 
 	return out
+}
+
+// boundTestResult shortens the text of a result to maxCheckTestText bytes, marked with an ellipsis.
+// A command is cut element by element and the rest dropped.
+func boundTestResult(r *approve.TestResult) {
+	r.Shell, r.Reason, r.Note = clipText(r.Shell), clipText(r.Reason), clipText(r.Note)
+
+	budget := maxCheckTestText
+
+	for i, arg := range r.Command {
+		if budget <= 0 {
+			r.Command = append(r.Command[:i:i], "…")
+
+			return
+		}
+
+		r.Command[i] = clipTo(arg, budget)
+		budget -= len(arg)
+	}
+}
+
+func clipText(s string) string { return clipTo(s, maxCheckTestText) }
+
+// clipTo cuts s to at most n bytes on a rune boundary and marks the cut.
+func clipTo(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+
+	for n > 0 && !utf8.RuneStart(s[n]) {
+		n--
+	}
+
+	return s[:n] + "…"
 }

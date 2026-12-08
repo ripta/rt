@@ -54,6 +54,10 @@ type FreshLoad struct {
 	OutsideTree   bool
 	Issues        []FreshIssue
 	NotEvaluated  *NotEvaluatedError
+
+	projectLayer Layer
+	projectRoot  string
+	env          *tildeEnv
 }
 
 // LoadFresh loads the rules from the files on disk the way Load does, and compiles every sandbox
@@ -77,6 +81,7 @@ func LoadFresh(ctx context.Context, opts LoadOptions, candidate []byte, hasCandi
 	}
 
 	out.GlobalPath, out.ProjectPath = res.globalPath, res.projectPath
+	out.projectRoot, out.env = res.projectRoot, res.env
 	out.OutsideTree = !insideTree(res.projectRoot, res.projectPath)
 
 	backend := newSandboxBackend(opts)
@@ -128,7 +133,7 @@ func LoadFresh(ctx context.Context, opts LoadOptions, candidate []byte, hasCandi
 	}
 
 	if projectErr == nil && projectGuard == nil && project.Present {
-		out.ProjectSource = project.Snapshot
+		out.ProjectSource, out.projectLayer = project.Snapshot, project
 	}
 
 	if globalErr != nil || projectErr != nil || out.NotEvaluated != nil {

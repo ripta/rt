@@ -9,14 +9,27 @@ import (
 
 // TestEntry is one entry of a rules file's tests section: a command and the verdict the file is
 // expected to give it. Exactly one of Command and Shell is set.
+//
+// ShellCommands is every command the Shell string runs, in the order the splitter finds them. It is
+// never empty for a shell entry that parsed.
 type TestEntry struct {
-	Line    int
-	Command []string
-	Shell   string
-	Cwd     string
-	Env     map[string]string
-	Expect  string
-	Sandbox string
+	Line          int
+	Command       []string
+	Shell         string
+	ShellCommands [][]string
+	Cwd           string
+	Env           map[string]string
+	Expect        string
+	Sandbox       string
+}
+
+// argvs lists the commands the entry judges: its one argv, or each command of its shell string.
+func (e TestEntry) argvs() [][]string {
+	if e.Shell != "" {
+		return e.ShellCommands
+	}
+
+	return [][]string{e.Command}
 }
 
 // The words an entry's expect may take.
@@ -105,6 +118,15 @@ func parseTestEntry(item *yaml.Node) (TestEntry, []error) {
 		}
 
 		entry.Shell = shell.Value
+
+		switch commands, err := ShellCommands(shell.Value); {
+		case err != nil:
+			fail(shell.Line, "shell does not parse as Bash: %v", err)
+		case len(commands) == 0:
+			fail(shell.Line, "shell holds no command")
+		default:
+			entry.ShellCommands = commands
+		}
 	}
 
 	if v := findMapValue(item, "cwd"); v != nil {
@@ -121,6 +143,10 @@ func parseTestEntry(item *yaml.Node) (TestEntry, []error) {
 		}
 
 		entry.Sandbox = v.Value
+
+		if len(entry.ShellCommands) > 1 {
+			fail(v.Line, "sandbox needs a shell string of one command, and this one runs %d. Split it into one test per command", len(entry.ShellCommands))
+		}
 	}
 
 	if v := findMapValue(item, "env"); v != nil {

@@ -8,6 +8,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/ripta/rt/pkg/cg/approve"
+	"github.com/ripta/rt/pkg/cg/mcp"
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
@@ -33,6 +34,10 @@ type lintLayerResult struct {
 	ReadError string   `json:"read_error,omitempty"`
 	Issues    []string `json:"issues,omitempty"`
 	Warnings  []string `json:"warnings,omitempty"`
+
+	// Tests is the file's tests section, checked against the file's own rules. It is absent when the
+	// file has none, or when the file could not be parsed or read.
+	Tests *approve.TestReport `json:"tests,omitempty"`
 }
 
 // lintMergedResult is the outcome of the pass over the merged ruleset. The pass is
@@ -61,6 +66,12 @@ func NewLintCommand() *cobra.Command {
 			"Exit codes: 0 both files are valid (or absent), 1 one or more files have\n" +
 			"errors or cannot be read, 2 the invocation itself was invalid (bad flags, or\n" +
 			"the rules files could not be located).\n\n" +
+			"A rules file may carry a tests section: commands with the verdict the file is\n" +
+			"expected to give each. Each file's tests are judged on that file's own rules\n" +
+			"plus the built-in denies, through the same decision cg_run makes. A test that\n" +
+			"gets a different verdict is an error, and so is a malformed entry. A test that\n" +
+			"depends on the other file or on this machine is reported as skipped. When the\n" +
+			"merged rules would decide differently here, the test passes with a note.\n\n" +
 			"Warnings are reported apart from errors and do not change the exit code. One\n" +
 			"warns when more than one project file exists, since only the first one loads.\n\n" +
 			"A second pass checks the merged rules for problems that span both files, and is\n" +
@@ -99,10 +110,13 @@ func (opts *lintOptions) run(cmd *cobra.Command, _ []string) error {
 		return &model.ExitError{Code: 2}
 	}
 
+	merged := approve.DiagnoseMerged(global, project)
+	judge := mcp.NewTestJudge(model.CommandInvocation(cmd))
+
 	res := lintResult{
-		Global:  lintLayerResultFrom(global),
-		Project: lintLayerResultFrom(project),
-		Merged:  lintMergedResultFrom(global, project),
+		Global:  lintLayerResultFrom(global, merged, judge),
+		Project: lintLayerResultFrom(project, merged, judge),
+		Merged:  lintMergedResultFrom(merged),
 	}
 
 	if opts.Output == "json" {
@@ -129,23 +143,35 @@ func (opts *lintOptions) run(cmd *cobra.Command, _ []string) error {
 // read counts, since nothing in it was checked.
 func (r lintResult) hasIssues() bool {
 	return len(r.Global.Issues) > 0 || len(r.Project.Issues) > 0 || len(r.Merged.Issues) > 0 ||
-		r.Global.ReadError != "" || r.Project.ReadError != ""
+		r.Global.ReadError != "" || r.Project.ReadError != "" || !r.Global.testsClean() || !r.Project.testsClean()
 }
 
-// lintLayerResultFrom flattens a layer's diagnosis into its JSON/text shape.
-func lintLayerResultFrom(d approve.LayerDiagnosis) lintLayerResult {
-	return lintLayerResult{
+// testsClean reports whether the layer's tests have no malformed entry and no failure. A skipped test
+// is not a failure, since it says only that this machine cannot settle it.
+func (r lintLayerResult) testsClean() bool { return r.Tests == nil || r.Tests.Clean() }
+
+// lintLayerResultFrom flattens a layer's diagnosis into its JSON/text shape, and runs the layer's
+// tests. A layer whose file could be read and parsed is tested on its own, whatever the other layer
+// holds.
+func lintLayerResultFrom(d approve.LayerDiagnosis, merged approve.MergedDiagnosis, judge approve.TestJudge) lintLayerResult {
+	res := lintLayerResult{
 		Path:      d.Path,
 		Present:   d.Present,
 		ReadError: strings.Join(approve.IssueMessages(d.ReadErr), "; "),
 		Issues:    approve.IssueMessages(d.Err),
 		Warnings:  approve.WarningMessages(d.Warnings),
 	}
+
+	if suite, ok := approve.DiagnoseTests(d, merged); ok {
+		report := suite.Run(judge)
+		res.Tests = &report
+	}
+
+	return res
 }
 
-// lintMergedResultFrom runs the merged pass over both layers.
-func lintMergedResultFrom(global, project approve.LayerDiagnosis) lintMergedResult {
-	merged := approve.DiagnoseMerged(global, project)
+// lintMergedResultFrom words the merged pass.
+func lintMergedResultFrom(merged approve.MergedDiagnosis) lintMergedResult {
 	if merged.Skipped {
 		return lintMergedResult{Skipped: true, Note: "skipped: " + merged.SkipReason}
 	}
@@ -196,7 +222,7 @@ func writeLintMergedText(w io.Writer, r lintMergedResult) {
 // report.
 func writeLintText(w io.Writer, label string, r lintLayerResult) {
 	switch {
-	case r.ReadError != "" || len(r.Issues) > 0 || len(r.Warnings) > 0:
+	case r.ReadError != "" || len(r.Issues) > 0 || len(r.Warnings) > 0 || r.needsTestText():
 		fmt.Fprintf(w, "%s: %s\n", label, r.Path)
 		if r.ReadError != "" {
 			fmt.Fprintf(w, "  unreadable: %s\n", r.ReadError)
@@ -207,10 +233,64 @@ func writeLintText(w io.Writer, label string, r lintLayerResult) {
 		for _, warning := range r.Warnings {
 			fmt.Fprintf(w, "  warning: %s\n", warning)
 		}
+
+		writeLintTestsText(w, r.Tests)
 	case !r.Present:
 		fmt.Fprintf(w, "%s: %s (absent)\n", label, r.Path)
+	case r.Tests != nil:
+		fmt.Fprintf(w, "%s: %s (ok, %d tests passed)\n", label, r.Path, r.Tests.Passed)
 	default:
 		fmt.Fprintf(w, "%s: %s (ok)\n", label, r.Path)
+	}
+}
+
+// needsTestText reports whether the tests have anything to print beyond a clean pass.
+func (r lintLayerResult) needsTestText() bool {
+	t := r.Tests
+
+	return t != nil && (t.Failed > 0 || t.Skipped > 0 || t.Unevaluated > 0 || t.NotEvaluated != "" || len(t.Issues) > 0 || testNotes(t) > 0)
+}
+
+func testNotes(t *approve.TestReport) int {
+	n := 0
+
+	for _, result := range t.Results {
+		if result.Note != "" {
+			n++
+		}
+	}
+
+	return n
+}
+
+// writeLintTestsText prints the tests of one layer: a count line, then each failed or skipped test and
+// each note, then the entries that did not parse.
+func writeLintTestsText(w io.Writer, t *approve.TestReport) {
+	if t == nil {
+		return
+	}
+
+	if t.NotEvaluated != "" {
+		fmt.Fprintf(w, "  tests: not evaluated: %s\n", t.NotEvaluated)
+	} else {
+		fmt.Fprintf(w, "  tests: %d passed, %d failed, %d skipped\n", t.Passed, t.Failed, t.Skipped)
+	}
+
+	for _, result := range t.Results {
+		switch result.Status {
+		case approve.TestFail:
+			fmt.Fprintf(w, "  test failed: line %d: `%s`: %s\n", result.Line, result.Label(), result.Reason)
+		case approve.TestSkipped:
+			fmt.Fprintf(w, "  test skipped: line %d: `%s`: %s\n", result.Line, result.Label(), result.Reason)
+		}
+
+		if result.Note != "" {
+			fmt.Fprintf(w, "  test note: line %d: `%s`: %s\n", result.Line, result.Label(), result.Note)
+		}
+	}
+
+	for _, issue := range t.Issues {
+		fmt.Fprintf(w, "  - %s\n", issue)
 	}
 }
 
