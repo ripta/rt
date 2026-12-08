@@ -339,6 +339,9 @@ type sandboxGateTest struct {
 	WantErr  string
 }
 
+// sandboxGateRefusalRules is the project file every sandboxGateRefusalTests case loads.
+const sandboxGateRefusalRules = "version: 2\nsandboxes:\n  go:\n    seatbelt: {profile: p.sb, already_sandboxed: run}\nallow:\n  - prefix: [echo]\n    sandbox: go\n  - prefix: [definitely-not-a-real-program-xyz]\n    sandbox: go\n"
+
 var sandboxGateRefusalTests = []sandboxGateTest{
 	{
 		Name:     "a platform with no block for the sandbox refuses",
@@ -371,7 +374,7 @@ func TestGateRefusesSandboxThatCannotBeApplied(t *testing.T) {
 			f.write("p.sb", "(version 1)\n", 0o644)
 
 			for _, blindly := range []bool{false, true} {
-				g := f.load("version: 2\nsandboxes:\n  go:\n    seatbelt: {profile: p.sb, already_sandboxed: run}\nallow:\n  - prefix: [echo]\n    sandbox: go\n  - prefix: [definitely-not-a-real-program-xyz]\n    sandbox: go\n", blindly)
+				g := f.load(sandboxGateRefusalRules, blindly)
 
 				command := test.Command
 				if command == nil {

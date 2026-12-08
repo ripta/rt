@@ -61,13 +61,19 @@ type SandboxProbe struct {
 // outside an outer sandbox. Status 71 is not a compile failure. It also appears when the profile
 // denies running /usr/bin/true, and when this process is already sandboxed.
 func ProbeSeatbelt(profile string, defines []string) SandboxProbe {
+	return ProbeSeatbeltContext(context.Background(), profile, defines)
+}
+
+// ProbeSeatbeltContext is ProbeSeatbelt that stops when ctx ends. A probe it stopped classifies as
+// unknown.
+func ProbeSeatbeltContext(parent context.Context, profile string, defines []string) SandboxProbe {
 	args := []string{"-p", profile}
 	for _, define := range defines {
 		args = append(args, "-D", define)
 	}
 	args = append(args, "/usr/bin/true")
 
-	ctx, cancel := context.WithTimeout(context.Background(), probeTimeout)
+	ctx, cancel := context.WithTimeout(parent, probeTimeout)
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, SandboxExecPath, args...)

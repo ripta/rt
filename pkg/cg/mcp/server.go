@@ -82,7 +82,7 @@ func serverInstructions(invocation string) string {
 
 // rulesInstructions points an agent that must edit cg's approval rules at the reference.
 func rulesInstructions(invocation string) string {
-	return "To add or change cg approval rules, run `" + model.RulesHelpCommand(invocation) + "` in a shell for the rules reference. Rule edits apply only after the server restarts."
+	return "To add or change cg approval rules, run `" + model.RulesHelpCommand(invocation) + "` in a shell for the rules reference. Rule edits apply only after the server restarts. Call cg_check to see what cg_run decides now and what a restarted server would decide, for the saved files or for candidate rules text."
 }
 
 // baseServerInstructions steers clients away from polling long runs. Claude Code moves an MCP call that
@@ -133,5 +133,6 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerNotes(s)
 	registerElicitTest(s, g)
 	registerInfo(s, v, startedAt, sessionID, g)
+	registerCheck(s, g, origin)
 	return s
 }

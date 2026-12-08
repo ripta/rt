@@ -199,6 +199,9 @@ type Store struct {
 	// projectFiles holds every project candidate with its state at load.
 	projectFiles []RuleFile
 
+	// opts are the load options, with the project root and global path resolved. See LoadOptions.
+	opts LoadOptions
+
 	mu    sync.Mutex
 	rules atomic.Pointer[Ruleset]
 }

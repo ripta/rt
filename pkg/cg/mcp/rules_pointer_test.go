@@ -79,3 +79,12 @@ func TestServerInstructionsNameInvocation(t *testing.T) {
 		t.Errorf("instructions lack the standalone pointer: %q", got)
 	}
 }
+
+func TestServerInstructionsNameCgCheck(t *testing.T) {
+	for _, invocation := range []string{"", "rt cg"} {
+		got := serverInstructions(invocation)
+		if !strings.Contains(got, "cg_check") || !strings.Contains(got, "what a restarted server would decide") {
+			t.Errorf("instructions for %q lack the cg_check pointer: %q", invocation, got)
+		}
+	}
+}

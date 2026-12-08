@@ -398,11 +398,12 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers seventeen tools:
+The server registers eighteen tools:
 
 | Tool | Purpose |
 |------|---------|
 | `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, build info, rule warnings, and the rules files with their state. |
+| `cg_check` | Check what `cg_run` decides for commands without running them: the live verdict, and the verdict a restarted server would give, for the files on disk or for candidate rules text. |
 | `cg_run` | Run a command with capture; returns metadata and head/tail excerpts. |
 | `cg_run_many` | Run a flat pool of commands with a parallelism knob and a fail policy; returns a pool ID and a per-run summary. |
 | `cg_list` | List recent runs, most-recent-first. |
@@ -906,6 +907,24 @@ and its single-rule warnings. A rule that names a sandbox the readable file does
 listed as unchecked, since the unreadable file may define it. In JSON output the read error is
 the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
 with `merged.unchecked`.
+
+The `cg_check` tool reports what `cg_run` decides for a list of commands, without running them.
+Each command gets two verdicts. The live verdict is what `cg_run` decides now, from the rules the
+server loaded at start plus any rule remembered since. The restart verdict is what a freshly started
+server would decide, from the rules files on disk. When the two differ, the response says the
+restart verdict applies only after the server restarts or the client reconnects. Pass `candidate`
+with the text of a project file you have not saved to see its restart verdict. The candidate stands
+in for the project file and nothing else, so the global file and the built-in denies still apply.
+A candidate or a file that would not load returns its problems, as `cg lint` prints them, and no
+restart verdict. The restart verdict compiles sandbox profiles as a fresh server does. It reads a
+project file that resolves outside the project tree too, but counts its problems and does not quote
+them. A rules file or profile that is not a regular file, a file over its size bound, more than 32
+sandbox definitions, or a call that ended makes the restart side come back as `not_evaluated`, with
+the path and the reason. It then says nothing about whether a restart would start, and `cg lint` in
+a shell checks the files. The tool never writes a file and never prompts. Its `tests` field reports
+the project file's `tests:` section: how many entries parsed, what is wrong with any that did not,
+and in `evaluated` whether their verdicts were checked. A list of problems stops at 50 and counts
+the rest.
 
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.

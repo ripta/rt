@@ -8,7 +8,6 @@ package approvecmd
 import (
 	"fmt"
 	"io"
-	"runtime"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -29,70 +28,30 @@ type checkOptions struct {
 // checkResult is the `cg check --output json` payload: the evaluated command,
 // the verdict, and the rule that produced it, when there is one.
 type checkResult struct {
-	Command  []string  `json:"command"`
-	Decision string    `json:"decision"`
-	Section  string    `json:"section,omitempty"`
-	Rule     *ruleInfo `json:"rule,omitempty"`
+	Command  []string          `json:"command"`
+	Decision string            `json:"decision"`
+	Section  string            `json:"section,omitempty"`
+	Rule     *approve.RuleInfo `json:"rule,omitempty"`
 
 	// Deciding lists every rule of a tie: the matching rules no other outranks. It is empty when
 	// one rule decided, which Rule then names.
-	Deciding   []ruleInfo  `json:"deciding,omitempty"`
-	Restricted bool        `json:"restricted,omitempty"`
-	BadEnvs    []string    `json:"bad_envs,omitempty"`
-	Chain      []chainInfo `json:"chain,omitempty"`
-	Skipped    []skipInfo  `json:"skipped,omitempty"`
+	Deciding   []approve.RuleInfo  `json:"deciding,omitempty"`
+	Restricted bool                `json:"restricted,omitempty"`
+	BadEnvs    []string            `json:"bad_envs,omitempty"`
+	Chain      []approve.ChainInfo `json:"chain,omitempty"`
+	Skipped    []approve.SkipInfo  `json:"skipped,omitempty"`
 
 	// Sandbox is the sandbox the command would run under, from the deciding rule. It is absent for
 	// an unsandboxed command, under allow-all as well.
-	Sandbox *sandboxInfo `json:"sandbox,omitempty"`
+	Sandbox *approve.SandboxInfo `json:"sandbox,omitempty"`
 
 	// Matches lists every allow that matched the typed command's layer, ranked. Each chain entry
 	// carries the same list for its own layer.
-	Matches []matchInfo `json:"matches,omitempty"`
+	Matches []approve.MatchInfo `json:"matches,omitempty"`
 
 	// Warnings describe the loaded rules, not this command, and do not affect the
 	// verdict. A --shell run carries them once, on the aggregate payload.
 	Warnings []string `json:"warnings,omitempty"`
-}
-
-// chainInfo is the JSON-facing description of one layer of a wrapper chain, from
-// the typed command inward. Resolved is the path an inner layer's executable
-// resolved to, and is empty when it did not resolve. Candidates and PathForm
-// describe the deciding set of the step that settled the layer.
-type chainInfo struct {
-	Offset     int         `json:"offset"`
-	Command    []string    `json:"command"`
-	Resolved   string      `json:"resolved,omitempty"`
-	Wrappers   []ruleInfo  `json:"wrappers,omitempty"`
-	Step       string      `json:"step"`
-	Rule       *ruleInfo   `json:"rule,omitempty"`
-	Candidates []ruleInfo  `json:"candidates,omitempty"`
-	PathForm   bool        `json:"path_form,omitempty"`
-	Matches    []matchInfo `json:"matches,omitempty"`
-}
-
-// matchInfo is the JSON-facing description of one allow that matched a layer. Rule is set for an
-// ordinary rule. A wrapper chain that competed with the ordinary rules sets Wrappers, the wrapper rules
-// the peel chose, and Inner, the rules the inner layer settled on.
-//
-// Count, Kind, Form, and Layer are the rank the match competed at. Deciding marks the deciding set.
-type matchInfo struct {
-	Rule     *ruleInfo  `json:"rule,omitempty"`
-	Wrappers []ruleInfo `json:"wrappers,omitempty"`
-	Inner    []ruleInfo `json:"inner,omitempty"`
-	Count    int        `json:"count"`
-	Kind     string     `json:"kind"`
-	Form     string     `json:"form"`
-	Layer    string     `json:"layer"`
-	Deciding bool       `json:"deciding"`
-}
-
-// skipInfo is the JSON-facing description of a wrapper rule that matched a layer
-// and did not peel.
-type skipInfo struct {
-	Offset int      `json:"offset"`
-	Rule   ruleInfo `json:"rule"`
-	Reason string   `json:"reason"`
 }
 
 // checkShellResult is the `cg check --shell --output json` payload: the
@@ -105,65 +64,14 @@ type checkShellResult struct {
 	Warnings []string      `json:"warnings,omitempty"`
 }
 
-// ruleInfo is the JSON-facing description of the rule that decided a verdict.
-type ruleInfo struct {
-	Kind    string `json:"kind"`
-	Pattern string `json:"pattern"`
-	Message string `json:"message,omitempty"`
-	Sandbox string `json:"sandbox,omitempty"`
-}
-
-// sandboxInfo describes the sandbox a command would run under. Applicable is false when the
-// definition has no block for this platform, and a run is then refused. Class is the load probe's
-// classification, and ProbeStderr the launcher's message behind it. The probe ran in this process, so
-// a nesting result describes the shell cg check runs in, not the server. ProbeScope says so.
-type sandboxInfo struct {
-	Name             string   `json:"name"`
-	File             string   `json:"file"`
-	Platform         string   `json:"platform"`
-	Backends         []string `json:"backends,omitempty"`
-	Applicable       bool     `json:"applicable"`
-	Profile          string   `json:"profile,omitempty"`
-	AlreadySandboxed string   `json:"already_sandboxed,omitempty"`
-	Proxy            string   `json:"proxy,omitempty"`
-	Params           []string `json:"params,omitempty"`
-	Class            string   `json:"class,omitempty"`
-	ProbeStderr      string   `json:"probe_stderr,omitempty"`
-	ProbeScope       string   `json:"probe_scope,omitempty"`
-}
-
 // probeScopeShell labels a probe result as the state of the shell cg check runs in. The server probes
 // its own process at start, and a shell inside a sandbox does not mean the server is.
 const probeScopeShell = "shell"
 
-// sandboxInfoFor describes the sandbox a verdict runs under, or returns nil for none.
-func sandboxInfoFor(rs *approve.Ruleset, v approve.Verdict) *sandboxInfo {
-	name := v.Sandbox()
-	if name == "" {
-		return nil
-	}
-
-	info := &sandboxInfo{Name: name, Platform: runtime.GOOS}
-
-	sb, ok := rs.Sandbox(name)
-	if !ok {
-		return info
-	}
-
-	info.File, info.Backends = sb.File, sb.Declared
-
-	if sb.Seatbelt != nil {
-		info.Applicable = true
-		info.Profile = sb.Seatbelt.Profile
-		info.AlreadySandboxed = string(sb.Seatbelt.AlreadySandboxed)
-		info.Proxy = sb.Seatbelt.Proxy
-		info.Params = sb.Seatbelt.Defines
-		info.Class = string(sb.Seatbelt.Class)
-		info.ProbeStderr = sb.Seatbelt.ProbeStderr
-		info.ProbeScope = probeScopeShell
-	}
-
-	return info
+// sandboxInfoFor describes the sandbox a verdict runs under, or returns nil for none. The probe ran
+// in this process, so a nesting result describes the shell cg check runs in, not the server.
+func sandboxInfoFor(rs *approve.Ruleset, v approve.Verdict) *approve.SandboxInfo {
+	return approve.SandboxInfoFor(rs, v, approve.ReportOptions{ProbeScope: probeScopeShell, ProbeStderr: true})
 }
 
 // NewCheckCommand returns the `cg check` subcommand. It evaluates a command
@@ -336,124 +244,24 @@ func aggregateDecision(verdicts []approve.Verdict) approve.Decision {
 
 // checkResultFrom builds the JSON payload for a verdict.
 func checkResultFrom(argv []string, v approve.Verdict, layers []approve.LayerMatches) checkResult {
-	res := checkResult{
+	info := approve.DescribeVerdict(v, layers)
+
+	return checkResult{
 		Command:    argv,
 		Decision:   decisionString(v.Decision),
-		Section:    ruleSectionFor(v),
-		Restricted: v.Restricted,
-		BadEnvs:    v.BadEnvs,
+		Section:    info.Section,
+		Rule:       info.Rule,
+		Deciding:   info.Deciding,
+		Restricted: info.Restricted,
+		BadEnvs:    info.BadEnvs,
+		Chain:      info.Chain,
+		Skipped:    info.Skipped,
+		Matches:    info.Matches,
 	}
-	if v.Rule != nil {
-		info := ruleInfoFor(v.Rule)
-		res.Rule = &info
-	}
-	if len(v.Deciding) > 1 {
-		for _, r := range v.Deciding {
-			res.Deciding = append(res.Deciding, ruleInfoFor(r))
-		}
-	}
-
-	for _, cl := range v.Chain {
-		info := chainInfoFrom(cl)
-		if lm, ok := layerAt(layers, cl.Offset); ok {
-			info.Matches = matchInfosFrom(lm)
-		}
-
-		res.Chain = append(res.Chain, info)
-	}
-	if lm, ok := layerAt(layers, 0); ok {
-		res.Matches = matchInfosFrom(lm)
-	}
-	for _, sk := range v.Skipped {
-		res.Skipped = append(res.Skipped, skipInfo{Offset: sk.Offset, Rule: ruleInfoFor(sk.Rule), Reason: sk.Reason.String()})
-	}
-
-	return res
-}
-
-// layerAt finds the explained layer at an offset.
-func layerAt(layers []approve.LayerMatches, offset int) (approve.LayerMatches, bool) {
-	for _, lm := range layers {
-		if lm.Offset == offset {
-			return lm, true
-		}
-	}
-
-	return approve.LayerMatches{}, false
-}
-
-// matchInfosFrom describes the matches of one layer for the JSON output, in ranked order.
-func matchInfosFrom(lm approve.LayerMatches) []matchInfo {
-	var out []matchInfo
-
-	for _, m := range lm.Matches {
-		info := matchInfo{Count: m.Count, Kind: m.Kind, Form: formName(m), Layer: m.Layer, Deciding: m.Deciding()}
-
-		if m.Rule != nil {
-			rule := ruleInfoFor(m.Rule)
-			info.Rule = &rule
-		}
-		for _, r := range m.Wrappers {
-			info.Wrappers = append(info.Wrappers, ruleInfoFor(r))
-		}
-		for _, r := range m.Inner {
-			info.Inner = append(info.Inner, ruleInfoFor(r))
-		}
-
-		out = append(out, info)
-	}
-
-	return out
-}
-
-func formName(m approve.Match) string {
-	if m.PathForm {
-		return "path"
-	}
-
-	return "bare"
-}
-
-// ruleInfoFor describes a rule for the JSON output.
-func ruleInfoFor(r *approve.Rule) ruleInfo {
-	return ruleInfo{Kind: r.Kind().String(), Pattern: r.Pattern(), Message: r.Message, Sandbox: r.Sandbox}
-}
-
-// chainInfoFrom describes one chain layer for the JSON output.
-func chainInfoFrom(cl approve.ChainLayer) chainInfo {
-	info := chainInfo{
-		Offset:   cl.Offset,
-		Command:  cl.Argv,
-		Resolved: resolvedPath(cl.Resolution),
-		Step:     cl.Step.String(),
-		PathForm: cl.PathForm,
-	}
-	for _, r := range cl.Wrappers {
-		info.Wrappers = append(info.Wrappers, ruleInfoFor(r))
-	}
-	if cl.Rule != nil {
-		rule := ruleInfoFor(cl.Rule)
-		info.Rule = &rule
-	}
-	for _, r := range cl.Candidates {
-		info.Candidates = append(info.Candidates, ruleInfoFor(r))
-	}
-
-	return info
-}
-
-// resolvedPath is the executable path an inner layer resolved to, or empty when
-// it did not resolve.
-func resolvedPath(res *model.Resolution) string {
-	if res == nil || (res.Resolved == "" && res.Canonical == "") {
-		return ""
-	}
-
-	return res.RulePath()
 }
 
 // writeCheckText renders a verdict as a short human-readable report.
-func writeCheckText(w io.Writer, argv []string, v approve.Verdict, layers []approve.LayerMatches, sb *sandboxInfo, projectPath string) {
+func writeCheckText(w io.Writer, argv []string, v approve.Verdict, layers []approve.LayerMatches, sb *approve.SandboxInfo, projectPath string) {
 	fmt.Fprintf(w, "%s: %s\n", decisionString(v.Decision), model.EscapeArgs(argv))
 
 	if v.Rule != nil {
@@ -471,7 +279,7 @@ func writeCheckText(w io.Writer, argv []string, v approve.Verdict, layers []appr
 	writeTiedText(w, v)
 
 	if len(v.Chain) == 0 {
-		if lm, ok := layerAt(layers, 0); ok {
+		if lm, ok := approve.LayerAt(layers, 0); ok {
 			writeMatchesText(w, lm, "  ")
 		}
 	}
@@ -504,7 +312,7 @@ func writeRulesPointer(w io.Writer, rulesHelp string, verdicts []approve.Verdict
 }
 
 // writeSandboxText names the sandbox a command would run under, and whether it can be applied.
-func writeSandboxText(w io.Writer, sb *sandboxInfo) {
+func writeSandboxText(w io.Writer, sb *approve.SandboxInfo) {
 	if sb == nil {
 		return
 	}
@@ -556,7 +364,7 @@ func writeChainText(w io.Writer, v approve.Verdict, layers []approve.LayerMatche
 
 	for i, cl := range v.Chain {
 		fmt.Fprintf(w, "    [%d] %s", i, model.EscapeArgs(cl.Argv))
-		if path := resolvedPath(cl.Resolution); path != "" {
+		if path := approve.ResolvedPath(cl.Resolution); path != "" {
 			fmt.Fprintf(w, " (%s)", path)
 		}
 		fmt.Fprintln(w)
@@ -582,7 +390,7 @@ func writeChainText(w io.Writer, v approve.Verdict, layers []approve.LayerMatche
 			fmt.Fprintf(w, "        %s\n", chainRuleLabel(cl))
 		}
 
-		if lm, ok := layerAt(layers, cl.Offset); ok {
+		if lm, ok := approve.LayerAt(layers, cl.Offset); ok {
 			writeMatchesText(w, lm, "        ")
 		}
 	}
@@ -612,7 +420,7 @@ func writeMatchesText(w io.Writer, lm approve.LayerMatches, indent string) {
 			mark = "deciding"
 		}
 
-		fmt.Fprintf(w, "%s  %-9s %s (count %d, %s, %s, %s)\n", indent, mark, matchLabel(m), m.Count, m.Kind, formName(m), m.Layer)
+		fmt.Fprintf(w, "%s  %-9s %s (count %d, %s, %s, %s)\n", indent, mark, matchLabel(m), m.Count, m.Kind, approve.FormName(m), m.Layer)
 	}
 }
 
@@ -664,39 +472,7 @@ func writeCheckShellText(w io.Writer, shellSrc string, commands [][]string, verd
 }
 
 // decisionString renders a Decision for both the text and JSON outputs.
-func decisionString(d approve.Decision) string {
-	switch d {
-	case approve.DecisionRun:
-		return "run"
-	case approve.DecisionRefuse:
-		return "refuse"
-	default:
-		return "prompt"
-	}
-}
+func decisionString(d approve.Decision) string { return d.Word() }
 
 // ruleSectionFor names which rule list decided v: allow, deny, or restrict.
-// Rule is nil for allow-all, deny-all, prompt, and a refusal from the
-// dangerous-env gate on an unmatched command, so it returns empty then.
-func ruleSectionFor(v approve.Verdict) string {
-	switch {
-	case v.Rule == nil:
-		return ""
-	case v.Restricted:
-		return "restrict"
-	case v.Decision == approve.DecisionRun || len(v.BadEnvs) > 0 || lastStep(v) == approve.StepTieRefusal:
-		return "allow"
-	default:
-		return "deny"
-	}
-}
-
-// lastStep is the step that settled the layer behind the verdict: the last chain layer's, or the
-// typed command's when no wrapper was involved.
-func lastStep(v approve.Verdict) approve.Step {
-	if n := len(v.Chain); n > 0 {
-		return v.Chain[n-1].Step
-	}
-
-	return v.Step
-}
+func ruleSectionFor(v approve.Verdict) string { return approve.RuleSection(v) }

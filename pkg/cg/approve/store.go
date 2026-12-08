@@ -221,12 +221,12 @@ func Load(opts LoadOptions) (*Store, error) {
 		return nil, err
 	}
 
-	global, err := loadLayer(res.globalPath, res.env, layerGlobal)
+	global, err := loadLayer(res.globalPath, res.env, layerGlobal, os.ReadFile)
 	if err != nil {
 		return nil, err
 	}
 
-	project, err := loadLayer(res.projectPath, res.env, layerProject)
+	project, err := loadLayer(res.projectPath, res.env, layerProject, os.ReadFile)
 	if err != nil {
 		return nil, err
 	}
@@ -236,11 +236,18 @@ func Load(opts LoadOptions) (*Store, error) {
 		return nil, err
 	}
 
-	s := &Store{Global: global, Project: project, projectRoot: res.projectRoot, tilde: res.env, projectFiles: res.projectFiles}
+	// Keep the resolved root and global path, so a later change to the working directory cannot move them.
+	opts.ProjectRoot, opts.GlobalPath = res.projectRoot, res.globalPath
+
+	s := &Store{Global: global, Project: project, projectRoot: res.projectRoot, tilde: res.env, projectFiles: res.projectFiles, opts: opts}
 	s.rules.Store(rules)
 
 	return s, nil
 }
+
+// LoadOptions returns the options the store was loaded with, with the project root and the global
+// path resolved. A fresh load with them is what a restarted server would do.
+func (s *Store) LoadOptions() LoadOptions { return s.opts }
 
 // RuleFiles lists the rules files the server holds: the global file, then each project candidate in
 // preference order. It reads no disk. A file that appeared or changed since load keeps the state it
@@ -300,7 +307,7 @@ func (e *LayerReadError) Error() string { return fmt.Sprintf("reading %s: %v", e
 func (e *LayerReadError) Unwrap() error { return e.Err }
 
 // layerError is a parse or validation failure of one layer file. It reads as "path: problems", and
-// IssueMessages drops the path, which a caller shows as the layer header.
+// IssueMessages drops the path, which a caller shows as the layer's header.
 type layerError struct {
 	Path string
 	Err  error
@@ -337,7 +344,7 @@ func Diagnose(opts LoadOptions) (global, project LayerDiagnosis, err error) {
 // non-nil error implies the file was found, since the only path that reports it absent,
 // os.IsNotExist, returns a nil error.
 func diagnoseLayer(path string, res *resolution, which ruleLayer, backend sandboxBackend, files []RuleFile) LayerDiagnosis {
-	layer, err := loadLayer(path, res.env, which)
+	layer, err := loadLayer(path, res.env, which, os.ReadFile)
 
 	d := LayerDiagnosis{
 		Path:     path,
@@ -417,9 +424,9 @@ func DiagnoseMerged(global, project LayerDiagnosis) MergedDiagnosis {
 
 // loadLayer reads and parses one layer file. A missing file yields a layer with
 // Present=false; a read failure comes back as a LayerReadError, and any other error is a parse or
-// validation error that carries the path.
-func loadLayer(path string, env *tildeEnv, which ruleLayer) (Layer, error) {
-	raw, err := os.ReadFile(path)
+// validation error that carries the path. read fetches the file, so a caller can bound the read.
+func loadLayer(path string, env *tildeEnv, which ruleLayer, read func(string) ([]byte, error)) (Layer, error) {
+	raw, err := read(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Layer{Path: path, Present: false}, nil
@@ -427,6 +434,11 @@ func loadLayer(path string, env *tildeEnv, which ruleLayer) (Layer, error) {
 		return Layer{}, &LayerReadError{Path: path, Err: err}
 	}
 
+	return parseLayer(path, raw, env, which)
+}
+
+// parseLayer parses and validates the bytes of one layer file. The error carries the path.
+func parseLayer(path string, raw []byte, env *tildeEnv, which ruleLayer) (Layer, error) {
 	node, doc, err := parseDocument(raw, env)
 	if err != nil {
 		return Layer{}, &layerError{Path: path, Err: err}

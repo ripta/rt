@@ -1,6 +1,7 @@
 package approve
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -124,9 +125,24 @@ const (
 
 // sandboxBackend is the Seatbelt backend selection and its probe, injected so a test can run on any
 // platform and outside a sandbox. A zero backend resolves to the running OS and the real probe.
+//
+// A fresh load sets the rest. read replaces the profile reader, ctx stops the load when a call ends,
+// and maxDefs caps the definitions it compiles. A zero value means no guard.
 type sandboxBackend struct {
 	platform string
 	probe    func(profile string, defines []string) model.SandboxProbe
+
+	read    func(path string) ([]byte, error)
+	ctx     context.Context
+	maxDefs int
+}
+
+func (b sandboxBackend) readProfile(path string) ([]byte, error) {
+	if b.read != nil {
+		return b.read(path)
+	}
+
+	return os.ReadFile(path)
 }
 
 func newSandboxBackend(opts LoadOptions) sandboxBackend {
@@ -280,6 +296,9 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // strictKeys reports every key a version 2 document does not know, with its line. A typo such as
 // `sanbox: go` would otherwise fail open. Names under sandboxes and keys under params are data.
+//
+// The tests key is known and its value is never read here. A malformed test must not stop a server
+// from starting, so only the tools that check tests parse it.
 func strictKeys(root *yaml.Node) []error {
 	if root == nil {
 		return nil
@@ -299,7 +318,7 @@ func strictKeys(root *yaml.Node) []error {
 		return func(k string) bool { return slices.Contains(names, k) }
 	}
 
-	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes"))
+	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes", "tests"))
 
 	isRuleKey := func(k string) bool {
 		if _, ok := ruleKindKeys[k]; ok {
@@ -345,6 +364,10 @@ type sandboxSource struct {
 func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend, lenient bool) (frozen map[string]*Sandbox, unchecked []error, err error) {
 	sources := sandboxSources(global, project)
 
+	if backend.maxDefs > 0 && len(sources) > backend.maxDefs {
+		return nil, nil, &NotEvaluatedError{Reason: fmt.Sprintf("the rules define %d sandboxes, over the %d a restart check compiles, so none was compiled", len(sources), backend.maxDefs)}
+	}
+
 	errs := undefinedSandboxes(sources, project, global)
 	if lenient {
 		unchecked, errs = unverifiableSandboxes(errs), nil
@@ -353,6 +376,10 @@ func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, b
 	frozen = make(map[string]*Sandbox, len(sources))
 
 	for _, name := range sortedKeys(sources) {
+		if backend.ctx != nil && backend.ctx.Err() != nil {
+			return nil, nil, &NotEvaluatedError{Reason: "was stopped because the call ended, so the sandboxes were not all compiled"}
+		}
+
 		sb, err := freezeSandbox(name, sources[name], projectRoot, env, backend)
 		if err != nil {
 			errs = append(errs, err)
@@ -462,8 +489,13 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 		return fail("%v", err)
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := backend.readProfile(path)
 	if err != nil {
+		var guard *NotEvaluatedError
+		if errors.As(err, &guard) {
+			return nil, err
+		}
+
 		return fail("reading profile: %v", err)
 	}
 
