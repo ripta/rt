@@ -299,6 +299,17 @@ func (e *LayerReadError) Error() string { return fmt.Sprintf("reading %s: %v", e
 
 func (e *LayerReadError) Unwrap() error { return e.Err }
 
+// layerError is a parse or validation failure of one layer file. It reads as "path: problems", and
+// IssueMessages drops the path, which a caller shows as the layer header.
+type layerError struct {
+	Path string
+	Err  error
+}
+
+func (e *layerError) Error() string { return e.Path + ": " + e.Err.Error() }
+
+func (e *layerError) Unwrap() error { return e.Err }
+
 // Diagnose validates the global and project layers independently for `cg
 // lint`, so a broken layer does not prevent reporting problems in the other.
 // Unlike Load, it never returns early on a layer error: both layers are
@@ -418,12 +429,12 @@ func loadLayer(path string, env *tildeEnv, which ruleLayer) (Layer, error) {
 
 	node, doc, err := parseDocument(raw, env)
 	if err != nil {
-		return Layer{}, fmt.Errorf("%s: %w", path, err)
+		return Layer{}, &layerError{Path: path, Err: err}
 	}
 
 	if which == layerGlobal {
 		if err := errors.Join(checkGlobalProfiles(doc)...); err != nil {
-			return Layer{}, fmt.Errorf("%s: %w", path, err)
+			return Layer{}, &layerError{Path: path, Err: err}
 		}
 	}
 

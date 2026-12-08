@@ -137,8 +137,8 @@ func lintLayerResultFrom(d approve.LayerDiagnosis) lintLayerResult {
 	return lintLayerResult{
 		Path:      d.Path,
 		Present:   d.Present,
-		ReadError: strings.Join(unwrapIssues(d.ReadErr), "; "),
-		Issues:    unwrapIssues(d.Err),
+		ReadError: strings.Join(approve.IssueMessages(d.ReadErr), "; "),
+		Issues:    approve.IssueMessages(d.Err),
 		Warnings:  approve.WarningMessages(d.Warnings),
 	}
 }
@@ -152,7 +152,7 @@ func lintMergedResultFrom(global, project approve.LayerDiagnosis) lintMergedResu
 
 	res := lintMergedResult{
 		CheckedAlone: merged.CheckedAlone,
-		Issues:       unwrapIssues(merged.Issues),
+		Issues:       approve.IssueMessages(merged.Issues),
 		Unchecked:    merged.Unchecked,
 		Warnings:     approve.WarningMessages(merged.Warnings),
 	}
@@ -212,29 +212,6 @@ func writeLintText(w io.Writer, label string, r lintLayerResult) {
 	default:
 		fmt.Fprintf(w, "%s: %s (ok)\n", label, r.Path)
 	}
-}
-
-// unwrapIssues flattens a layer's error into its individual messages. loadLayer
-// wraps a read error, or ParseDocument's joined validation errors, in a single
-// "path: %w"; unwrapIssues descends past that wrapper so each returned string
-// is one problem, without repeating the path the caller already displays as
-// the layer header.
-func unwrapIssues(err error) []string {
-	if err == nil {
-		return nil
-	}
-	if u, ok := err.(interface{ Unwrap() []error }); ok {
-		var out []string
-		for _, e := range u.Unwrap() {
-			out = append(out, unwrapIssues(e)...)
-		}
-		return out
-	}
-	if u, ok := err.(interface{ Unwrap() error }); ok {
-		return unwrapIssues(u.Unwrap())
-	}
-
-	return []string{err.Error()}
 }
 
 // rulesHelpCommand names the help topic the way this binary is invoked: `cg help rules`

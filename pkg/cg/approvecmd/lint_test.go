@@ -174,3 +174,16 @@ func TestLintPointsAtRulesHelpOnIssuesOnly(t *testing.T) {
 		t.Errorf("clean lint carries a pointer: %q", out)
 	}
 }
+
+// A problem in a rule says which line it is on, so a long file can be fixed without a search.
+func TestLintIssuesNameTheirLine(t *testing.T) {
+	root := t.TempDir()
+
+	out, err := runLint(t, root, "version: 1\nallow:\n  - prefix: [ls]\n    message: nope\n")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1; err = %v", exitCode(t, err), err)
+	}
+	if !strings.Contains(out, "- line 3: message is not valid on an allow rule") {
+		t.Errorf("stdout = %q, want the issue to name line 3", out)
+	}
+}
