@@ -1090,7 +1090,8 @@ cg rule rm deny --kind prefix -- go test
   like it does for `cg mcp`, from `CLAUDE_PROJECT_DIR` or else the working directory. `--project-root` overrides
   that, and `--project-config` picks the candidate file names. Every write prints the absolute path it changed.
 - A rule's identity is its kind and payload. Adding a rule with the same identity and every field the same
-  changes nothing and reports `unchanged`. Adding one that differs in any other field is refused. `--replace`
+  changes nothing and reports `unchanged`. The `permit_unsafe_envs` list is compared in order, so `[A, B]` and
+  `[B, A]` differ. Adding one that differs in any other field is refused. `--replace`
   swaps every such entry in one write and reports `replaced`. `rm` removes every entry with that kind and payload
   from that section of that file, and ignores the other rule flags. When none matches, it exits 1 and says where
   the rule exists instead. Built-in rules are compiled in and cannot be removed.
@@ -1099,10 +1100,11 @@ cg rule rm deny --kind prefix -- go test
 - Rule warnings, such as a wrapper rule ending on a bare flag, print on stderr. They do not change the exit code.
 - A running `cg mcp` never adopts a change. Restart or reconnect it. The text output says so after a write.
 - `-o json` prints each result as JSON on stdout. A refused write prints a JSON object with an `error` field
-  whose `code` is `conflict`, `not_found`, `lock_timeout`, or `failed`. Exit codes: 0 success, 1 a refused or
+  whose `code` is `conflict`, `not_found`, `lock_timeout`, `invalid`, or `failed`. Exit codes: 0 success, 1 a refused or
   failed change, 2 a bad invocation or a rules file that does not load.
 - In the JSON of `add` and `rm`, `count` is the number of existing entries the write touched. It is 0 for
   `added` and `unchanged`, the number of entries swapped out for `replaced`, and the number deleted for `removed`.
+  An `add` that reports `added` has count 0 even though it wrote one entry.
 
 ### Contract for clients
 
@@ -1114,6 +1116,30 @@ ignores fields it does not know.
 `cg rule -o json` payloads carry `"version": 1` as their first field. The version covers the three payloads, the
 `files` and `elsewhere` objects inside them, and the flags that `add` and `rm` take.
 
+How a client invokes the tool. Run `cg rule ...`, or `rt cg rule ...` under the multicall binary. A client whose
+working directory may differ from the session's project always passes `--project-root DIR`, since the project file
+is otherwise resolved from `CLAUDE_PROJECT_DIR` or the working directory. Pass `-o json`.
+
+How a rule object maps to argv. The template is:
+
+```
+cg rule add|rm SECTION --kind KIND [--global] [FLAGS] -- TOKENS...
+```
+
+- `SECTION` is `deny`, `allow`, or `restrict`. It is the `section` of a listed rule.
+- `--kind` is required and takes the `kind` of the rule object.
+- After `--` come the `tokens` of an exact, prefix, or wrapper rule, one argument each. For a glob or regex rule
+  the one argument is the `pattern`. Everything after `--` is rule payload, so a token that starts with `-` is safe.
+- `message` maps to `--message`. `as_basename: true` maps to `--as-basename`. Each entry of `permit_unsafe_envs`
+  maps to one `--permit-unsafe-env NAME`. `sandbox` maps to `--sandbox`. A field that is absent is not passed.
+- `--global` is passed when the entry's `layer` is `global`. A `project` layer passes nothing. The `builtin` layer
+  cannot be written.
+- `rm` accepts the same flags and ignores all but `--kind`, the payload, and `--global`, because a rule's identity
+  is its kind and payload.
+- `add --replace` swaps every existing entry that has the same kind and payload but other fields.
+
+The payloads:
+
 - `ls` prints `version`, `project_root`, `paths` (`global` and `project`, the files that `add` and `rm` write),
   `files`, and `rules`. Each entry of `files` has `layer`, `path`, and `state`, which is `loaded`, `absent`, or
   `shadowed`. Each entry of `rules` has `layer` (`builtin`, `global`, or `project`), `section` (`deny`, `allow`, or
@@ -1122,10 +1148,25 @@ ignores fields it does not know.
   three kinds and `pattern` for the other two. It has `message`, `as_basename`, `permit_unsafe_envs`, and `sandbox`
   when set. Its fields are the ones `add` and `rm` take.
 - `add` and `rm` print `version`, `outcome` (`added`, `unchanged`, `replaced`, or `removed`), `layer`, `section`,
-  `path`, `rule`, `count`, `restart_required`, and `warnings` when there are any.
-- A refused write prints `version`, `error` (`code` and `message`), `layer`, `section`, `path`, and `rule`. It adds
-  `existing` for a conflict, and `elsewhere`, a list of `layer` and `section`, for a rule that `rm` did not find.
-  The code is `conflict`, `not_found`, `lock_timeout`, or `failed`.
+  `path`, `rule`, `count`, `restart_required`, and `warnings` when there are any. `path` is the absolute path of
+  the file the write targeted. `restart_required` is false only for `unchanged`. A running `cg mcp` adopts a
+  change only after a restart or reconnect.
+- A refused write prints `version`, `error` (`code` and `message`), `layer`, `section`, `path`, and `rule`. `path`
+  is always present. It is the absolute path of the file the write targeted, even when the file does not exist or
+  the rule never reached it. A refusal adds `existing`, a rule object, for `conflict`, and `elsewhere`, a list of
+  `layer` and `section`, for `not_found`.
+- The `error.code` is one of five values. A client treats a code it does not know as a failure to show.
+  - `conflict` means the same kind and payload exists with other fields. `existing` holds the first such entry.
+    Calling again with `--replace` swaps every such entry for the new rule.
+  - `not_found` means `rm` matched nothing in that section of that file. `elsewhere` lists where the same kind and
+    payload exist. An entry with layer `builtin` means the rule is compiled in and cannot be removed. Any other
+    entry says which layer and section to aim at instead.
+  - `invalid` means the rule itself is rejected for its content, such as `message` on an allow rule, an empty
+    token, a field the section does not take, or a `sandbox` the file does not define. The same call fails again.
+    The rule must change.
+  - `lock_timeout` means another process held the rules file lock. The same call can be retried.
+  - `failed` means any other failure, such as an I/O error. Show the
+    `message`.
 - Exit 0 is success. Exit 1 is a refused or failed change, and its JSON is on stdout. Exit 2 is a bad invocation or
   a rules file that does not load. It prints no JSON and carries no version.
 

@@ -111,6 +111,7 @@ const (
 	ruleCodeConflict    = "conflict"
 	ruleCodeNotFound    = "not_found"
 	ruleCodeLockTimeout = "lock_timeout"
+	ruleCodeInvalid     = "invalid"
 	ruleCodeFailed      = "failed"
 )
 
@@ -125,7 +126,7 @@ type ruleRefusal struct {
 	Error     ruleErrorJSON          `json:"error"`
 	Layer     string                 `json:"layer"`
 	Section   string                 `json:"section"`
-	Path      string                 `json:"path,omitempty"`
+	Path      string                 `json:"path"`
 	Rule      ruleJSON               `json:"rule"`
 	Existing  *ruleJSON              `json:"existing,omitempty"`
 	Elsewhere []approve.RuleLocation `json:"elsewhere,omitempty"`
@@ -183,7 +184,7 @@ func usageError(cmd *cobra.Command, format string, args ...any) error {
 }
 
 func newRuleListCommand(target *ruleTargetOptions) *cobra.Command {
-	opts := &ruleListOptions{ruleTargetOptions: *target}
+	opts := &ruleListOptions{}
 
 	return &cobra.Command{
 		Use:   "ls",
@@ -549,7 +550,7 @@ func (opts *ruleAddOptions) run(cmd *cobra.Command, args []string) error {
 
 	res, err := store.Add(layer, section, rule, approve.AddOptions{Replace: opts.Replace, Strategy: approve.WriteFresh})
 	if err != nil {
-		return reportRuleRefusal(cmd, opts.Output, layer, section, rule, res, err, "add")
+		return reportRuleRefusal(cmd, opts.Output, layer, store.LayerPath(layer), section, rule, err, "add")
 	}
 
 	warnings := approve.WarningMessages(store.RuleWarnings(layer, section, rule))
@@ -572,7 +573,7 @@ func (opts *ruleRemoveOptions) run(cmd *cobra.Command, args []string) error {
 
 	res, err := store.Remove(layer, section, rule, approve.WriteFresh)
 	if err != nil {
-		return reportRuleRefusal(cmd, opts.Output, layer, section, rule, res, err, "remove")
+		return reportRuleRefusal(cmd, opts.Output, layer, store.LayerPath(layer), section, rule, err, "remove")
 	}
 
 	return reportRuleWrite(cmd, opts.Output, layer, section, rule, res, nil)
@@ -614,14 +615,15 @@ func reportRuleWrite(cmd *cobra.Command, output, layer string, section approve.S
 	return nil
 }
 
-// reportRuleRefusal prints a write that Add or Remove refused, and returns exit code 1.
-func reportRuleRefusal(cmd *cobra.Command, output, layer string, section approve.Section, rule approve.Rule, res approve.WriteResult, err error, verb string) error {
+// reportRuleRefusal prints a write that Add or Remove refused, and returns exit code 1. path is the
+// absolute path of the target layer's file, which the refusal always names.
+func reportRuleRefusal(cmd *cobra.Command, output, layer, path string, section approve.Section, rule approve.Rule, err error, verb string) error {
 	refusal := ruleRefusal{
 		Version: ruleJSONVersion,
 		Error:   ruleErrorJSON{Code: ruleCodeFailed, Message: err.Error()},
 		Layer:   layer,
 		Section: string(section),
-		Path:    res.Path,
+		Path:    path,
 		Rule:    ruleToJSON(rule),
 	}
 
@@ -635,18 +637,19 @@ func reportRuleRefusal(cmd *cobra.Command, output, layer string, section approve
 		refusal.Error.Code = ruleCodeConflict
 		existing := ruleToJSON(conflict.Existing)
 		refusal.Existing = &existing
-		refusal.Path = conflict.Path
 		hints = append(hints, "pass --replace to swap it for the new rule")
 	case errors.As(err, &missing):
 		refusal.Error.Code = ruleCodeNotFound
 		refusal.Elsewhere = missing.Elsewhere
-		refusal.Path = missing.Path
 		if slices.ContainsFunc(missing.Elsewhere, func(l approve.RuleLocation) bool { return l.Layer == approve.BuiltinLayerLabel }) {
 			hints = append(hints, "built-in rules are compiled in and cannot be removed")
 		}
 	case errors.Is(err, approve.ErrLockTimeout):
 		refusal.Error.Code = ruleCodeLockTimeout
 		hints = append(hints, "another process is writing the rules file. Try again")
+	case errors.Is(err, approve.ErrInvalidRule):
+		refusal.Error.Code = ruleCodeInvalid
+		hints = append(hints, "the rule itself must change")
 	}
 
 	if output == "json" {
@@ -658,6 +661,7 @@ func reportRuleRefusal(cmd *cobra.Command, output, layer string, section approve
 	}
 
 	fmt.Fprintf(cmd.ErrOrStderr(), "cannot %s rule: %v\n", verb, err)
+	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", layer, path)
 	for _, hint := range hints {
 		fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", hint)
 	}

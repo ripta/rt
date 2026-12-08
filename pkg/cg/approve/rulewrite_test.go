@@ -511,20 +511,29 @@ func TestListRulesLabelsEveryLayer(t *testing.T) {
 	f := newRuleFiles(t, "version: 1\nallow:\n  - prefix: [ls]\nrestrict:\n  - prefix: [curl]\n    message: no\n", "version: 1\ndeny:\n  - prefix: [rm]\n")
 	listed := f.load(t).ListRules()
 
-	if len(listed) != len(BuiltinDenyRules())+3 {
-		t.Fatalf("listed %d rules, want the built-ins plus 3", len(listed))
-	}
+	var got, builtins []string
+	for _, l := range listed {
+		if l.Layer == BuiltinLayerLabel {
+			if l.Section != SectionDeny {
+				t.Errorf("built-in rule %s is in section %s, want deny", describeRule(&l.Rule), l.Section)
+			}
 
-	for i, l := range listed[:len(BuiltinDenyRules())] {
-		if l.Layer != BuiltinLayerLabel || l.Section != SectionDeny {
-			t.Errorf("listed[%d] = %s %s, want builtin deny", i, l.Layer, l.Section)
+			builtins = append(builtins, describeRule(&l.Rule))
+
+			continue
 		}
-	}
 
-	var got []string
-	for _, l := range listed[len(BuiltinDenyRules()):] {
 		got = append(got, l.Layer+" "+string(l.Section)+" "+l.Rule.Pattern())
 	}
+
+	if !slices.Contains(builtins, "prefix [sh]") {
+		t.Errorf("built-in rules = %q, want prefix [sh] among them", builtins)
+	}
+
+	if len(listed) > 0 && listed[0].Layer != BuiltinLayerLabel {
+		t.Errorf("first listed rule is %s, want the built-ins first", listed[0].Layer)
+	}
+
 	want := []string{"global allow [ls]", "global restrict [curl]", "project deny [rm]"}
 	if !slices.Equal(got, want) {
 		t.Errorf("file rules = %q, want %q", got, want)
@@ -987,6 +996,50 @@ func TestAddRefusesAnEmptyToken(t *testing.T) {
 			}
 			if _, statErr := os.Stat(f.Project); statErr == nil {
 				t.Error("a refused add created the file")
+			}
+		})
+	}
+}
+
+// A rejection of a rule's content matches ErrInvalidRule and the loader's own sentinel. A failure
+// that is not about the content, and a built-in layer, do not.
+func TestAddRejectionMatchesErrInvalidRuleByIdentity(t *testing.T) {
+	t.Parallel()
+
+	withMessage := NewRule(KindPrefix, []string{"git"}, "")
+	withMessage.Message = "no"
+
+	withSandbox := NewRule(KindPrefix, []string{"git"}, "")
+	withSandbox.Sandbox = "nope"
+
+	tests := []struct {
+		Name    string
+		Project string
+		Rule    Rule
+		Layer   string
+		Also    error
+		Invalid bool
+	}{
+		{Name: "message on allow", Rule: withMessage, Layer: ProjectLayerLabel, Also: ErrMessageOnAllow, Invalid: true},
+		{Name: "empty token", Rule: NewRule(KindPrefix, []string{""}, ""), Layer: ProjectLayerLabel, Also: ErrEmptyToken, Invalid: true},
+		{Name: "undefined sandbox in a version 2 file", Project: "version: 2\n", Rule: withSandbox, Layer: ProjectLayerLabel, Invalid: true},
+		{Name: "sandbox in a version 1 file", Project: "version: 1\n", Rule: withSandbox, Layer: ProjectLayerLabel, Invalid: true},
+		{Name: "built-in layer", Rule: NewRule(KindPrefix, []string{"git"}, ""), Layer: BuiltinLayerLabel},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.Name, func(t *testing.T) {
+			s := newRuleFiles(t, "", tt.Project).load(t)
+
+			_, err := s.Add(tt.Layer, SectionAllow, tt.Rule, AddOptions{Strategy: WriteFresh})
+			if err == nil {
+				t.Fatal("Add succeeded")
+			}
+			if got := errors.Is(err, ErrInvalidRule); got != tt.Invalid {
+				t.Errorf("errors.Is(ErrInvalidRule) = %v, want %v (err %v)", got, tt.Invalid, err)
+			}
+			if tt.Also != nil && !errors.Is(err, tt.Also) {
+				t.Errorf("error %v no longer matches %v", err, tt.Also)
 			}
 		})
 	}

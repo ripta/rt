@@ -226,8 +226,12 @@ var ruleErrorMapTests = []ruleErrorMapTest{
 		Err: &approve.RuleNotFoundError{Layer: "project", Section: approve.SectionDeny, Path: "/p/.cg.yaml", Rule: "prefix [rm]"}},
 	{Name: "lock timeout", Code: ruleCodeLockTimeout, Exit: 1,
 		Err: fmt.Errorf("%w: /p", approve.ErrLockTimeout)},
-	{Name: "loader rejection", Code: ruleCodeFailed, Exit: 1,
-		Err: errors.New("rejecting prefix [git]: message on allow")},
+	{Name: "loader rejection", Code: ruleCodeInvalid, Exit: 1,
+		Err: fmt.Errorf("rejecting prefix [git]: %w", errors.Join(approve.ErrInvalidRule, approve.ErrMessageOnAllow))},
+	{Name: "rejection is matched by identity, not text", Code: ruleCodeFailed, Exit: 1,
+		Err: errors.New("rejecting prefix [git]: message is not valid on an allow rule")},
+	{Name: "I/O failure", Code: ruleCodeFailed, Exit: 1,
+		Err: fmt.Errorf("writing project rules: %w", os.ErrPermission)},
 	{Name: "built-in layer", Code: ruleCodeFailed, Exit: 1,
 		Err: approve.ErrBuiltinRule},
 }
@@ -241,7 +245,7 @@ func TestRuleErrorMapping(t *testing.T) {
 			c.SetErr(&stderr)
 
 			rule := approve.NewRule(approve.KindPrefix, []string{"rm"}, "")
-			err := reportRuleRefusal(c, "json", "project", approve.SectionDeny, rule, approve.WriteResult{}, test.Err, "add")
+			err := reportRuleRefusal(c, "json", "project", "/p/.cg.yaml", approve.SectionDeny, rule, test.Err, "add")
 
 			var exitErr *model.ExitError
 			if !errors.As(err, &exitErr) || exitErr.Code != test.Exit {
@@ -255,6 +259,9 @@ func TestRuleErrorMapping(t *testing.T) {
 			decodeJSON(t, stdout.String(), &got)
 			if got.Error.Code != test.Code {
 				t.Errorf("code = %q, want %q", got.Error.Code, test.Code)
+			}
+			if got.Path != "/p/.cg.yaml" {
+				t.Errorf("path = %q, want the target file", got.Path)
 			}
 			if got.Version != ruleJSONVersion || ruleJSONVersion != 1 {
 				t.Errorf("version = %d, want %d, the version the contract documents", got.Version, ruleJSONVersion)
@@ -868,5 +875,80 @@ func TestRuleTextShowsAmbiguousTokens(t *testing.T) {
 	ls := runRule(t, "ls")
 	if !strings.Contains(ls.Stdout, "  allow exact [\"git status\"]\n") || !strings.Contains(ls.Stdout, "  allow exact [git, status]\n") {
 		t.Errorf("ls = %q, want both spellings told apart", ls.Stdout)
+	}
+}
+
+type ruleInvalidTest struct {
+	Name    string
+	Project string
+	Args    []string
+	Global  bool
+}
+
+var ruleInvalidTests = []ruleInvalidTest{
+	{Name: "message on an allow rule", Args: []string{"allow", "--kind", "prefix", "--message", "no", "--", "git"}},
+	{Name: "empty token", Args: []string{"allow", "--kind", "prefix", "--", ""}},
+	{Name: "sandbox the file does not define", Project: "version: 2\n", Args: []string{"allow", "--kind", "prefix", "--sandbox", "nope", "--", "git"}},
+	{Name: "sandbox in a version 1 file", Project: "version: 1\n", Args: []string{"allow", "--kind", "prefix", "--sandbox", "nope", "--", "git"}},
+	{Name: "permit on a deny rule, global", Global: true, Args: []string{"deny", "--kind", "prefix", "--permit-unsafe-env", "PAGER", "--", "git"}},
+}
+
+// A rule the store rejects for its content reports invalid, and names the target file whether or not
+// the file exists, so a client reads one shape for every refusal.
+func TestRuleAddRejectedForContentReportsInvalidWithPath(t *testing.T) {
+	for _, test := range ruleInvalidTests {
+		t.Run(test.Name, func(t *testing.T) {
+			env := newRuleEnv(t)
+			if test.Project != "" {
+				env.write(t, env.project(), test.Project)
+			}
+
+			args := []string{"add", "-o", "json"}
+			want := env.project()
+			if test.Global {
+				args = append(args, "--global")
+				want = env.global()
+			}
+
+			got := runRule(t, append(args, test.Args...)...)
+			if got.Code != 1 || got.Stderr != "" {
+				t.Fatalf("exit %d, stderr %q; want exit 1 with empty stderr", got.Code, got.Stderr)
+			}
+
+			var refusal ruleRefusal
+			decodeJSON(t, got.Stdout, &refusal)
+
+			if refusal.Error.Code != ruleCodeInvalid {
+				t.Errorf("code = %q, want %q (message %q)", refusal.Error.Code, ruleCodeInvalid, refusal.Error.Message)
+			}
+			if refusal.Path != want {
+				t.Errorf("path = %q, want %q", refusal.Path, want)
+			}
+			if !strings.Contains(got.Stdout, `"path":`) {
+				t.Errorf("stdout has no path key: %s", got.Stdout)
+			}
+		})
+	}
+}
+
+func TestRuleRefusalTextNamesTheFile(t *testing.T) {
+	env := newRuleEnv(t)
+
+	got := runRule(t, "add", "allow", "--kind", "prefix", "--message", "no", "--", "git")
+	if got.Code != 1 || !strings.Contains(got.Stderr, "project: "+env.project()+"\n") {
+		t.Errorf("exit %d, stderr %q; want exit 1 naming the project file", got.Code, got.Stderr)
+	}
+}
+
+func TestRuleRemoveNotFoundFromGlobalNamesGlobalFile(t *testing.T) {
+	env := newRuleEnv(t)
+
+	got := runRule(t, "rm", "-o", "json", "--global", "deny", "--kind", "prefix", "--", "sh")
+
+	var refusal ruleRefusal
+	decodeJSON(t, got.Stdout, &refusal)
+
+	if got.Code != 1 || refusal.Error.Code != ruleCodeNotFound || refusal.Path != env.global() {
+		t.Errorf("exit %d, code %q, path %q; want not_found naming %s", got.Code, refusal.Error.Code, refusal.Path, env.global())
 	}
 }

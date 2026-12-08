@@ -86,6 +86,21 @@ var (
 	ErrRuleConflict = errors.New("a rule with that kind and payload exists with different fields")
 )
 
+// ErrInvalidRule reports a write refused for the content of the rule: the loader's per-section
+// field rules, an empty token, or a rendered file that no longer loads, such as a sandbox the file
+// does not define. An I/O failure is not one. Match it with errors.Is.
+var ErrInvalidRule = errors.New("invalid rule")
+
+// invalidRuleError wraps a rejection of a rule's content so errors.Is matches ErrInvalidRule and
+// the loader's own sentinel both.
+type invalidRuleError struct{ Err error }
+
+func (e *invalidRuleError) Error() string { return e.Err.Error() }
+
+func (e *invalidRuleError) Unwrap() error { return e.Err }
+
+func (e *invalidRuleError) Is(target error) bool { return target == ErrInvalidRule }
+
 // ErrEmptyToken reports an authored exact, prefix, or wrapper rule with an empty token. An empty
 // token names no program or argument, so the rule could only be a mistake.
 var ErrEmptyToken = errors.New("a rule token must not be empty")
@@ -197,6 +212,25 @@ type ListedRule struct {
 	Layer   string
 	Section Section
 	Rule    Rule
+}
+
+// LayerPath returns the absolute path of the rules file a write to the layer targets, or the empty
+// string for a layer that is not a file.
+func (s *Store) LayerPath(layer string) string {
+	t, err := s.writableTarget(layer)
+	if err != nil {
+		return ""
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	abs, err := filepath.Abs(t.layer.Path)
+	if err != nil {
+		return t.layer.Path
+	}
+
+	return abs
 }
 
 // ListRules lists every rule the store loaded: the built-in deny set, then the global file, then the
@@ -313,7 +347,7 @@ func (s *Store) addRule(layer string, section Section, rule Rule, mode addMode, 
 		return WriteResult{}, err
 	}
 	if err := validateAuthored(&rule, section); err != nil {
-		return WriteResult{}, fmt.Errorf("rejecting %s: %w", describeRule(&rule), err)
+		return WriteResult{}, &invalidRuleError{Err: fmt.Errorf("rejecting %s: %w", describeRule(&rule), err)}
 	}
 
 	return s.writeLayer(t, strategy, true, onWritten, func(root *yaml.Node, path string) (Outcome, int, bool, error) {

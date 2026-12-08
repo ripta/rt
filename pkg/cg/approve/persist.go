@@ -121,6 +121,8 @@ func (e *renderRejectedError) Error() string { return e.Err.Error() }
 
 func (e *renderRejectedError) Unwrap() error { return e.Err }
 
+func (e *renderRejectedError) Is(target error) bool { return target == ErrInvalidRule }
+
 // checkRendered validates the bytes about to be written, the way a load would, so a write never
 // leaves a rules file that stops loading. A reload-merge can carry an in-memory rule that names a
 // sandbox into a file edited back to version 1, or edited to drop the sandbox it names. Dropping the
@@ -319,9 +321,10 @@ func payloadEqual(a, b *Rule) bool {
 
 // buildRuleEntry builds the YAML mapping node for a rule in a section: its single kind key, an
 // as_basename flag when set, plus any message (deny and restrict) or permit_unsafe_envs and sandbox
-// (allow). A field the section does not take is left out. Every scalar carries
-// an explicit !!str tag so a token like yes or 123 round-trips as a string rather than re-parsing as
-// a bool or int.
+// (allow). A field the section does not take is left out.
+//
+// Every scalar carries an explicit !!str tag, so a token like yes or 123 round-trips as a string
+// and does not re-parse as a bool or int.
 func buildRuleEntry(rule *Rule, section Section) *yaml.Node {
 	entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 

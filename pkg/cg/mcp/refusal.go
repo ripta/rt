@@ -100,10 +100,13 @@ type refusalPayload struct {
 	Argvs   [][]string `json:"argvs"`
 }
 
-// refusalTrailer is the only formatter of the trailer line. argv is the first refused command and
-// argvs holds every one, so argvs is never empty. The JSON never holds a newline, since the
-// encoder escapes control characters and U+2028 and U+2029. Bytes that are not UTF-8 become
-// U+FFFD.
+// refusalTrailer is the only formatter of the trailer line. It formats a reason and the refused
+// commands into the prefix and one line of JSON.
+//
+// argv is the first refused command and argvs holds every one, so argvs is never empty.
+//
+// The JSON never holds a newline, since the encoder escapes control characters and U+2028 and
+// U+2029. Bytes that are not UTF-8 become U+FFFD.
 func refusalTrailer(reason refusalReason, argvs [][]string) string {
 	if len(argvs) == 0 {
 		argvs = [][]string{{}}
