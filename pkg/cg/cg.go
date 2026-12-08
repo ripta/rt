@@ -7,6 +7,7 @@ package cg
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -67,6 +68,24 @@ func dispatchOnly(cmd *cobra.Command, args []string) error {
 	if len(args) == 0 {
 		return cmd.Help()
 	}
+	if args[0] == "help" {
+		return dispatchHelp(cmd, args[1:])
+	}
+
 	fmt.Fprintf(cmd.ErrOrStderr(), "unknown command %q for %q; did you mean \"cg run -- %s\"?\n", args[0], cmd.CommandPath(), args[0])
 	return &ExitError{Code: 2}
+}
+
+// dispatchHelp serves `help TOPIC` when cg is mounted under another root.
+//
+// Cobra adds its help command only to the root of the tree, so `rt cg help run` would otherwise
+// reach dispatchOnly as an unknown argument. A standalone cg never gets here.
+func dispatchHelp(cmd *cobra.Command, path []string) error {
+	target, rest, err := cmd.Find(path)
+	if err != nil || len(rest) > 0 {
+		fmt.Fprintf(cmd.ErrOrStderr(), "unknown help topic %q for %q\n", strings.Join(path, " "), cmd.CommandPath())
+		return &ExitError{Code: 2}
+	}
+
+	return target.Help()
 }
