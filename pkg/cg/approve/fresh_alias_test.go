@@ -30,25 +30,24 @@ func freshOpts(t *testing.T, root string) LoadOptions {
 }
 
 // An alias repeats its target wherever it appears. The fresh load, which a tool of the gated agent
-// reaches, refuses a file whose aliases add more than the limit, as one short issue on the layer.
-func TestLoadFreshRefusesAliasesPastTheLimit(t *testing.T) {
+// reaches, will not expand a file whose aliases add more than the limit. A server loads that file, so
+// the load says it did not evaluate and never that a restart would fail.
+func TestLoadFreshDoesNotEvaluateAliasesPastTheLimit(t *testing.T) {
 	root := writeProject(t, aliasBomb())
 
 	fromDisk := LoadFresh(context.Background(), freshOpts(t, root), nil, false)
 	fromText := LoadFresh(context.Background(), freshOpts(t, root), []byte(aliasBomb()), true)
 
 	for name, fresh := range map[string]FreshLoad{"file": fromDisk, "candidate": fromText} {
-		if fresh.Rules != nil || len(fresh.Issues) != 1 || !strings.Contains(fresh.Issues[0].Message, "aliases add more than") {
-			t.Errorf("%s: rules = %v, issues = %+v, want one issue about the aliases", name, fresh.Rules != nil, fresh.Issues)
+		if fresh.Rules != nil || len(fresh.Issues) != 0 || fresh.NotEvaluated == nil {
+			t.Errorf("%s: rules = %v, issues = %+v, not evaluated = %v, want a guard and no issue", name, fresh.Rules != nil, fresh.Issues, fresh.NotEvaluated)
+
+			continue
 		}
 
-		if len(fresh.Issues) == 1 && len(fresh.Issues[0].Message) > 1024 {
-			t.Errorf("%s: the issue is %d bytes, want it short", name, len(fresh.Issues[0].Message))
+		if !strings.Contains(fresh.NotEvaluated.Reason, "aliases that add more than") || len(fresh.NotEvaluated.Error()) > 1024 {
+			t.Errorf("%s: reason = %q, want a short reason about the aliases", name, fresh.NotEvaluated.Reason)
 		}
-	}
-
-	if fromText.Issues[0].Layer != CandidateLayerLabel {
-		t.Errorf("candidate issue layer = %q, want %q", fromText.Issues[0].Layer, CandidateLayerLabel)
 	}
 }
 

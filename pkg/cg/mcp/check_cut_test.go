@@ -40,8 +40,52 @@ func TestCheckAliasedLongNameStaysSmall(t *testing.T) {
 		t.Errorf("the call allocated %d MB, want the expansion stopped before it multiplies", alloc)
 	}
 
-	if out.Restart.State != restartWouldNotStart {
-		t.Errorf("state = %q, want %q", out.Restart.State, restartWouldNotStart)
+	if out.Restart.State != restartNotEvaluated || out.Restart.NotEvaluated == nil {
+		t.Errorf("state = %q, not evaluated = %+v, want %q", out.Restart.State, out.Restart.NotEvaluated, restartNotEvaluated)
+	}
+}
+
+// aliasBombRules is a valid file whose aliases add about 5 MB. A server loads it, so a restart would
+// start. The fresh load refuses to expand it, and the response must say it did not evaluate and never
+// that a restart fails.
+func aliasBombRules() string {
+	var b strings.Builder
+	b.WriteString("version: 1\nallow:\n  - prefix: [echo]\nname: &n \"" + strings.Repeat("s", 64<<10) + "\"\ntests: [")
+
+	for i := 0; i < 80; i++ {
+		b.WriteString("*n, ")
+	}
+
+	b.WriteString("*n]\n")
+
+	return b.String()
+}
+
+func TestCheckAliasBombIsNotEvaluatedAndNeverReadAsAFailedRestart(t *testing.T) {
+	g := newTestGate(t, aliasBombRules(), false)
+
+	tests := map[string]checkInput{
+		"on disk":   {Commands: [][]string{{"echo"}}},
+		"candidate": {Commands: [][]string{{"echo"}}, Candidate: strPtr(aliasBombRules())},
+	}
+
+	for name, in := range tests {
+		t.Run(name, func(t *testing.T) {
+			out := mustCheck(t, g, checkCaps{}, in)
+
+			cmd := out.Commands[0]
+			if out.Restart.State != restartNotEvaluated || out.Restart.NotEvaluated == nil || !strings.Contains(out.Restart.NotEvaluated.Reason, "aliases") {
+				t.Errorf("restart = %+v, want not_evaluated with the aliases as the reason", out.Restart)
+			}
+
+			if cmd.Restart != nil || cmd.Differs || out.RestartRequired != "" || out.Tests != nil || len(out.Restart.Issues) != 0 {
+				t.Errorf("command = %+v, restart_required = %q, tests = %v, issues = %v, want no restart verdict, no difference, no tests, and no issue", cmd, out.RestartRequired, out.Tests != nil, out.Restart.Issues)
+			}
+
+			if cmd.Live.Decision != "run" {
+				t.Errorf("live = %q, want the live verdict untouched", cmd.Live.Decision)
+			}
+		})
 	}
 }
 

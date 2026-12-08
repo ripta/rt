@@ -18,8 +18,8 @@ const (
 )
 
 // NotEvaluatedError is a fresh load that stopped before it could say what a restart would do. A
-// guard tripped: a file that is not a regular file, a file over its bound, more sandbox definitions
-// than a call compiles, or a cancelled call. The load made no claim about a real restart.
+// guard tripped: a file that is not a regular file, a file over its bound, a file whose aliases
+// expand past their bound, more sandbox definitions than a call compiles, or a cancelled call. The load made no claim about a real restart.
 type NotEvaluatedError struct {
 	Path   string
 	Reason string

@@ -929,8 +929,9 @@ rule's pattern and name in a verdict are cut at 200 bytes. A rule's message, a r
 are cut at 500. Any other string in the response is cut at 1,024 bytes, and a cut is marked with `…`.
 The two verdicts are compared whole, before any cut. A response over 6 MiB, which the worst case the
 tests build comes within about 20% of, is replaced by a short `too_large` message that tells you to
-check fewer commands or run `cg lint` in a shell. `cg_check` refuses a file or candidate whose
-YAML aliases add more than 4 MiB of text. The server's own load and `cg lint` do not.
+check fewer commands or run `cg lint` in a shell. A file or candidate whose YAML aliases
+add more than 4 MiB of text is not expanded, so `cg_check` reports its restart side as `not_evaluated`. The
+server's own load and `cg lint` read such a file as usual.
 
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.

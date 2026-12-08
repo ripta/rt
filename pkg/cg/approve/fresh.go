@@ -264,21 +264,20 @@ func loadFreshLayer(path string, env *tildeEnv, which ruleLayer, read func(strin
 }
 
 // parseFreshLayer is parseLayer with the alias bound applied first, so the messages an expanded
-// value would multiply are never built.
+// value would multiply are never built. A document over the bound trips a guard like the size of a
+// file does. A server loads such a document, so the load says it did not evaluate it.
 func parseFreshLayer(path string, raw []byte, env *tildeEnv, which ruleLayer) (Layer, error) {
 	var node yaml.Node
-	if err := yaml.Unmarshal(raw, &node); err == nil {
-		if err := checkAliasExpansion(&node); err != nil {
-			return Layer{}, &layerError{Path: path, Err: err}
-		}
+	if err := yaml.Unmarshal(raw, &node); err == nil && aliasExpansion(&node) > MaxAliasExpansion {
+		return Layer{}, &NotEvaluatedError{Path: path, Reason: fmt.Sprintf("has aliases that add more than %d bytes of text, so it was not parsed", MaxAliasExpansion)}
 	}
 
 	return parseLayer(path, raw, env, which)
 }
 
-// checkAliasExpansion refuses a document whose aliases add more than MaxAliasExpansion bytes. It
+// aliasExpansion is the text a document's aliases add, stopping once it passes MaxAliasExpansion. It
 // weighs each node once, so a nest of aliases is counted without being walked.
-func checkAliasExpansion(root *yaml.Node) error {
+func aliasExpansion(root *yaml.Node) int {
 	weights := map[*yaml.Node]int{}
 
 	var weigh func(n *yaml.Node) int
@@ -328,9 +327,5 @@ func checkAliasExpansion(root *yaml.Node) error {
 
 	walk(root)
 
-	if added > MaxAliasExpansion {
-		return fmt.Errorf("the document's aliases add more than %d bytes of text. Write the repeated value once", MaxAliasExpansion)
-	}
-
-	return nil
+	return added
 }
