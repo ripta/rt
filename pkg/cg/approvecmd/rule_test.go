@@ -890,6 +890,15 @@ var ruleInvalidTests = []ruleInvalidTest{
 	{Name: "empty token", Args: []string{"allow", "--kind", "prefix", "--", ""}},
 	{Name: "sandbox the file does not define", Project: "version: 2\n", Args: []string{"allow", "--kind", "prefix", "--sandbox", "nope", "--", "git"}},
 	{Name: "sandbox in a version 1 file", Project: "version: 1\n", Args: []string{"allow", "--kind", "prefix", "--sandbox", "nope", "--", "git"}},
+	{Name: "as-basename on a prefix rule", Args: []string{"allow", "--kind", "prefix", "--as-basename", "--", "git"}},
+	{Name: "as-basename on an exact rule", Args: []string{"deny", "--kind", "exact", "--as-basename", "--", "git"}},
+	{Name: "as-basename on a wrapper rule", Args: []string{"allow", "--kind", "wrapper", "--as-basename", "--", "nice"}},
+	{Name: "wrapper in the deny section", Args: []string{"deny", "--kind", "wrapper", "--", "nice"}},
+	{Name: "permit-unsafe-env on a restrict rule", Args: []string{"restrict", "--kind", "prefix", "--permit-unsafe-env", "PAGER", "--", "git"}},
+	{Name: "sandbox on a deny rule", Args: []string{"deny", "--kind", "prefix", "--sandbox", "x", "--", "git"}},
+	{Name: "sandbox on a wrapper rule", Args: []string{"allow", "--kind", "wrapper", "--sandbox", "x", "--", "nice"}},
+	{Name: "sandbox with a DYLD variable", Project: "version: 2\nsandboxes:\n  x:\n    seatbelt: {profile: x.sb, already_sandboxed: run}\n", Args: []string{"allow", "--kind", "prefix", "--sandbox", "x", "--permit-unsafe-env", "DYLD_LIBRARY_PATH", "--", "git"}},
+	{Name: "allow rule whose first token starts with a dash", Args: []string{"allow", "--kind", "prefix", "--", "-x"}},
 	{Name: "permit on a deny rule, global", Global: true, Args: []string{"deny", "--kind", "prefix", "--permit-unsafe-env", "PAGER", "--", "git"}},
 }
 
@@ -901,6 +910,7 @@ func TestRuleAddRejectedForContentReportsInvalidWithPath(t *testing.T) {
 			env := newRuleEnv(t)
 			if test.Project != "" {
 				env.write(t, env.project(), test.Project)
+				env.write(t, filepath.Join(env.Root, "x.sb"), "(version 1)\n")
 			}
 
 			args := []string{"add", "-o", "json"}
@@ -950,5 +960,23 @@ func TestRuleRemoveNotFoundFromGlobalNamesGlobalFile(t *testing.T) {
 
 	if got.Code != 1 || refusal.Error.Code != ruleCodeNotFound || refusal.Path != env.global() {
 		t.Errorf("exit %d, code %q, path %q; want not_found naming %s", got.Code, refusal.Error.Code, refusal.Path, env.global())
+	}
+}
+
+// A client reads stdout as JSON only when the exit code is 0 or 1. A usage error exits 2 with its text
+// on stderr and nothing on stdout, even under -o json.
+func TestRuleUsageErrorUnderJSONPrintsNoJSON(t *testing.T) {
+	newRuleEnv(t)
+
+	for _, args := range [][]string{
+		{"add", "-o", "json", "allow", "--kind", "prefix", "git"},
+		{"add", "-o", "json", "--bogus"},
+		{"rm", "-o", "json", "allow", "--kind", "fuzzy", "--", "git"},
+		{"-o", "json", "list"},
+	} {
+		got := runRule(t, args...)
+		if got.Code != 2 || got.Stdout != "" || got.Stderr == "" {
+			t.Errorf("%v: exit %d, stdout %q, stderr %q; want exit 2, empty stdout, text on stderr", args, got.Code, got.Stdout, got.Stderr)
+		}
 	}
 }

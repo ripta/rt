@@ -1085,7 +1085,8 @@ cg rule rm deny --kind prefix -- go test
 - `add` and `rm` take the section (`deny`, `allow`, or `restrict`), `--kind` (`exact`, `prefix`, `wrapper`,
   `glob`, or `regex`), and the rule after `--`. An exact, prefix, or wrapper rule takes its tokens. A glob or
   regex rule takes one pattern. The fields are `--message`, `--as-basename`, `--permit-unsafe-env` (repeatable),
-  and `--sandbox`. The loader's own checks apply, so `--message` on an allow rule is refused.
+  and `--sandbox`. The loader's own checks apply, so `--message` on an allow rule is refused. The limits on each
+  field are listed under "Contract for clients".
 - Writes go to the project file. `--global` writes `~/.config/cg/approve.yaml`. The project file resolves
   like it does for `cg mcp`, from `CLAUDE_PROJECT_DIR` or else the working directory. `--project-root` overrides
   that, and `--project-config` picks the candidate file names. Every write prints the absolute path it changed.
@@ -1134,6 +1135,17 @@ cg rule add|rm SECTION --kind KIND [--global] [FLAGS] -- TOKENS...
   maps to one `--permit-unsafe-env NAME`. `sandbox` maps to `--sandbox`. A field that is absent is not passed.
 - `--global` is passed when the entry's `layer` is `global`. A `project` layer passes nothing. The `builtin` layer
   cannot be written.
+- The store rejects a rule whose fields the section does not take. Each case is `invalid`, and nothing is written.
+  - `--message` is valid on `deny` and `restrict`. It is refused on `allow`.
+  - `--permit-unsafe-env` is valid on `allow` only.
+  - `--sandbox` is valid on an `allow` rule of kind `exact`, `prefix`, `glob`, or `regex`. It is refused on `deny`,
+    on `restrict`, and on a `wrapper`. The name must be defined under `sandboxes` in the target file, which must be
+    `version: 2`. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
+  - `--as-basename` is valid on `glob` and `regex` rules only, in any section. It is refused on `exact`, `prefix`,
+    and `wrapper`, where the first token's shape already picks the form.
+  - `--kind wrapper` is valid in `allow` only.
+  - An `allow` rule's first token must not start with `-`.
+  - A token of an `exact`, `prefix`, or `wrapper` rule must not be empty.
 - `rm` accepts the same flags and ignores all but `--kind`, the payload, and `--global`, because a rule's identity
   is its kind and payload.
 - `add --replace` swaps every existing entry that has the same kind and payload but other fields.
@@ -1168,7 +1180,13 @@ The payloads:
   - `failed` means any other failure, such as an I/O error. Show the
     `message`.
 - Exit 0 is success. Exit 1 is a refused or failed change, and its JSON is on stdout. Exit 2 is a bad invocation or
-  a rules file that does not load. It prints no JSON and carries no version.
+  a rules file that does not load. It prints no JSON and carries no version. Its text is on stderr, and stdout is
+  empty, even under `-o json`.
+- A client reads stdout as JSON only after an exit of 0 or 1. Any other outcome is not a JSON answer, and the client
+  shows stderr. That includes a `cg` build that has no `cg rule`. Such a build fails before it prints JSON, with
+  empty stdout and a non-zero exit. Its stderr holds a usage error, such as `unknown command "rule"`, or `unknown
+  flag` or `unknown shorthand flag` for a flag it does not know. This build has no such outcome to show, so the
+  exit code of an older build is not part of the contract. The current build's usage errors are the exit 2 above.
 
 Every refusal that `cg_run` and `cg_run_many` return ends with one more line, the trailer. The line starts with
 `cg-refusal: ` and holds one line of JSON. It is the last line of the error text. A client reads the last line only.
@@ -1181,7 +1199,8 @@ cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["ech
 
 - `version` is 1. It has its own number, apart from the `cg rule` payloads. The version rule above applies to it.
 - `argv` is the first refused command and `argvs` lists every refused command in command order. `argv` is always
-  the first entry of `argvs`, and `argvs` is never empty. A command is the one the caller typed, even when a wrapper
+  the first entry of `argvs`, and `argvs` is never empty. An entry can itself be an empty array. An `internal`
+  refusal for a call that holds no commands carries `"argv":[]` and `"argvs":[[]]`. A client ignores an empty entry. A command is the one the caller typed, even when a wrapper
   rule peeled an inner command out of it. A pool that is refused for one command lists that command alone.
 - Quotes, newlines, and U+2028 inside an argument are escaped, so the trailer stays on one line. A byte that is not
   valid UTF-8 becomes U+FFFD. A long argument appears whole, and appears twice, in `argv` and in `argvs`.
