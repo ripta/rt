@@ -277,24 +277,42 @@ func TestCheckTestsOfAFileOutsideTheTreeAreNotJudged(t *testing.T) {
 	}
 }
 
-func TestGateIgnoresFailingTests(t *testing.T) {
-	const rules = "version: 1\nallow:\n  - prefix: [echo]\ndeny:\n  - prefix: [git, push]\n"
+type gateTestsFileTest struct {
+	Name  string
+	Rules string
+}
 
-	plain := newTestGate(t, rules, false)
-	failing := newTestGate(t, rules+"tests:\n  - command: [echo]\n    expect: refuse\n  - command: [git, push]\n    expect: run\n", false)
+const gateTestsRules = "allow: &rules\n  - prefix: [echo]\ndeny:\n  - prefix: [git, push]\n"
 
-	for name, g := range map[string]*gate{"plain": plain, "failing tests": failing} {
-		for _, argv := range [][]string{{"echo", "hi"}, {"git", "push"}, {"ls"}} {
-			resolved, _ := model.ResolveCommand(argv, "")
-			_, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}})
+var gateTestsFileTests = []gateTestsFileTest{
+	{Name: "no tests", Rules: "version: 1\n" + gateTestsRules},
+	{Name: "v1 failing tests", Rules: "version: 1\n" + gateTestsRules + "tests:\n  - command: [echo]\n    expect: refuse\n  - command: [git, push]\n    expect: run\n"},
+	{Name: "v2 failing tests", Rules: "version: 2\n" + gateTestsRules + "tests:\n  - command: [echo]\n    expect: refuse\n  - command: [git, push]\n    expect: run\n"},
+	{Name: "v2 not a list", Rules: "version: 2\n" + gateTestsRules + "tests: nonsense\n"},
+	{Name: "v2 null", Rules: "version: 2\n" + gateTestsRules + "tests:\n"},
+	{Name: "v2 alias", Rules: "version: 2\n" + gateTestsRules + "tests: *rules\n"},
+	{Name: "v1 map", Rules: "version: 1\n" + gateTestsRules + "tests: {a: b}\n"},
+}
 
-			refused := err != nil
-			want := argv[0] != "echo"
+// The gate never reads tests. A version 2 file, and a value that is not a list, must allow and refuse
+// the same commands as a file with no tests.
+func TestGateIgnoresTests(t *testing.T) {
+	for _, test := range gateTestsFileTests {
+		t.Run(test.Name, func(t *testing.T) {
+			g := newTestGate(t, test.Rules, false)
 
-			if refused != want {
-				t.Errorf("%s: %v refused = %v (%v), want %v", name, argv, refused, err, want)
+			for _, argv := range [][]string{{"echo", "hi"}, {"git", "push"}, {"ls"}} {
+				resolved, _ := model.ResolveCommand(argv, "")
+				_, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}})
+
+				refused := err != nil
+				want := argv[0] != "echo"
+
+				if refused != want {
+					t.Errorf("%v refused = %v (%v), want %v", argv, refused, err, want)
+				}
 			}
-		}
+		})
 	}
 }
 

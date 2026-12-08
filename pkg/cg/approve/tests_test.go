@@ -2,10 +2,13 @@ package approve
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 type parseTestsTest struct {
@@ -63,19 +66,89 @@ func TestParseTests(t *testing.T) {
 	}
 }
 
-// The server never validates the tests value. Only the tools that check tests parse it. A version 2
-// file whose tests value is nonsense must still load and apply its rules.
-func TestVersion2AcceptsAnyTestsValue(t *testing.T) {
-	for _, value := range []string{"tests: nonsense", "tests: [1, 2]", "tests: {a: b}", "tests:\n  - command: 3\n    expect: allow"} {
-		root := writeProject(t, "version: 2\nallow:\n  - prefix: [echo]\n"+value+"\n")
+type testsValueTest struct {
+	Name  string
+	Value string
+}
 
-		s, err := Load(LoadOptions{GlobalPath: root + "/none.yaml", ProjectRoot: root})
-		if err != nil {
-			t.Fatalf("%s: Load() = %v, want the file to load", value, err)
+// Every value a user might leave under the reserved key. The alias targets the allow list, which the
+// shared base below anchors, so it is a well-formed alias to a list of rules and not a list of tests.
+var testsValueTests = []testsValueTest{
+	{Name: "string scalar", Value: "tests: nonsense"},
+	{Name: "list of ints", Value: "tests: [1, 2]"},
+	{Name: "map", Value: "tests: {a: b}"},
+	{Name: "malformed entry", Value: "tests:\n  - command: 3\n    expect: allow"},
+	{Name: "empty value", Value: "tests:"},
+	{Name: "tilde null", Value: "tests: ~"},
+	{Name: "empty list", Value: "tests: []"},
+	{Name: "alias to the allow list", Value: "tests: *rules"},
+}
+
+type testsLayerTest struct {
+	Name    string
+	Version string
+	Global  bool
+}
+
+var testsLayerTests = []testsLayerTest{
+	{Name: "project v1", Version: "1"},
+	{Name: "project v2", Version: "2"},
+	{Name: "global v1", Version: "1", Global: true},
+	{Name: "global v2", Version: "2", Global: true},
+}
+
+// decisionsOfRules records what a loaded file decides for one command of each kind.
+func decisionsOfRules(t *testing.T, version, body string, global bool) map[string]Decision {
+	t.Helper()
+
+	var opts LoadOptions
+	if global {
+		dir := t.TempDir()
+		path := dir + "/global.yaml"
+		if err := os.WriteFile(path, []byte("version: "+version+"\n"+body), 0o600); err != nil {
+			t.Fatal(err)
 		}
 
-		if got := decisionFor(s.Ruleset(), "echo"); got != DecisionRun {
-			t.Errorf("%s: echo = %v, want the rules to apply as without the key", value, got)
+		opts = LoadOptions{GlobalPath: path, ProjectRoot: dir}
+	} else {
+		root := writeProject(t, "version: "+version+"\n"+body)
+		opts = LoadOptions{GlobalPath: root + "/none.yaml", ProjectRoot: root}
+	}
+
+	s, err := Load(opts)
+	if err != nil {
+		t.Fatalf("Load() = %v, want the file to load", err)
+	}
+
+	return map[string]Decision{
+		"echo":     decisionFor(s.Ruleset(), "echo"),
+		"ls":       decisionFor(s.Ruleset(), "ls"),
+		"git push": decisionFor(s.Ruleset(), "git", "push"),
+	}
+}
+
+// The server never validates the tests value. Only the tools that check tests parse it. A file whose
+// tests value is nonsense must load, in either version and either layer, and decide every command as
+// the same file without the key. This is the contract that lets an older reader keep a newer file.
+func TestLoadAcceptsAnyTestsValue(t *testing.T) {
+	const rules = "allow: &rules\n  - prefix: [echo]\ndeny:\n  - prefix: [git, push]\n"
+
+	for _, layer := range testsLayerTests {
+		want := decisionsOfRules(t, layer.Version, rules, layer.Global)
+		if want["echo"] != DecisionRun || want["ls"] != DecisionPrompt || want["git push"] != DecisionRefuse {
+			t.Fatalf("%s: baseline decisions = %v, want run, prompt, and refuse", layer.Name, want)
+		}
+
+		for _, test := range testsValueTests {
+			t.Run(layer.Name+"/"+test.Name, func(t *testing.T) {
+				got := decisionsOfRules(t, layer.Version, rules+test.Value+"\n", layer.Global)
+
+				for argv, decision := range want {
+					if got[argv] != decision {
+						t.Errorf("%s = %v, want %v as without the key", argv, got[argv], decision)
+					}
+				}
+			})
 		}
 	}
 }
@@ -218,6 +291,163 @@ func TestRememberKeepsTests(t *testing.T) {
 
 			if got := loadProject(t, root).Ruleset().Match(identitySubject([]string{"go", "test", "./..."})); got.Decision != DecisionRun {
 				t.Errorf("the remembered rule = %v, want run", got.Decision)
+			}
+		})
+	}
+}
+
+// testsSection renders the tests key and its value, comments included, through the encoder. Two
+// sections that render the same hold the same value and the same comments, whatever the bytes around
+// them look like. It returns "" when the file has no tests key.
+func testsSection(t *testing.T, raw []byte) string {
+	t.Helper()
+
+	var doc yaml.Node
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		t.Fatalf("parsing %q: %v", raw, err)
+	}
+
+	root := doc.Content[0]
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		if root.Content[i].Value != "tests" {
+			continue
+		}
+
+		out, err := yaml.Marshal(&yaml.Node{Kind: yaml.MappingNode, Tag: "!!map", Content: root.Content[i : i+2]})
+		if err != nil {
+			t.Fatalf("rendering the tests section: %v", err)
+		}
+
+		return string(out)
+	}
+
+	return ""
+}
+
+type rememberTestsValueTest struct {
+	Name string
+	File string
+}
+
+// Each file keeps its tests key in a place and with a value that the writer's own node handling could
+// disturb. The alias targets a list inside a rule, so appending a rule never reaches it.
+var rememberTestsValueTests = []rememberTestsValueTest{
+	{Name: "scalar last", File: "allow:\n  - prefix: [make]\n# head\ntests: nonsense # line\n"},
+	{Name: "map last", File: "allow:\n  - prefix: [make]\n# head\ntests:\n  a: b # line\n  c: [1, 2]\n"},
+	{Name: "null last", File: "allow:\n  - prefix: [make]\n# head\ntests: # line\n"},
+	{Name: "empty list last", File: "allow:\n  - prefix: [make]\n# head\ntests: [] # line\n"},
+	{Name: "alias last", File: "allow:\n  - prefix: &p [make]\n# head\ntests: *p # line\n"},
+	{Name: "list before allow", File: "# head\ntests:\n  - command: [make]\n    expect: run # line\nallow:\n  - prefix: [make]\n"},
+	{Name: "scalar before allow", File: "# head\ntests: nonsense # line\nallow:\n  - prefix: [make]\n"},
+	{Name: "map before allow", File: "# head\ntests:\n  a: b # line\nallow:\n  - prefix: [make]\n"},
+	{Name: "null before allow", File: "# head\ntests: # line\nallow:\n  - prefix: [make]\n"},
+	{Name: "list and no allow", File: "# head\ntests:\n  - command: [make]\n    expect: run # line\n"},
+	{Name: "scalar and no allow", File: "# head\ntests: nonsense # line\n"},
+	{Name: "map and no allow", File: "# head\ntests:\n  a: b # line\n"},
+}
+
+// A tests value of any shape, in any key order, must come through remember with the same value and
+// the same comments, under every write strategy and both versions. The layouts cover a tests key
+// before the allow key, and a file with no allow key, which the writer appends after the section.
+func TestRememberKeepsAnyTestsValue(t *testing.T) {
+	for _, test := range rememberTestsValueTests {
+		for _, version := range []string{"1", "2"} {
+			for _, strategy := range []WriteStrategy{WriteDirect, WriteOverwrite, WriteReloadMerge} {
+				t.Run(fmt.Sprintf("%s/v%s/strategy %d", test.Name, version, strategy), func(t *testing.T) {
+					content := "version: " + version + "\n" + test.File
+					root := writeProject(t, content)
+					s := loadProject(t, root)
+
+					if err := s.AppendProjectAllowPrefix([]string{"go", "test"}, strategy); err != nil {
+						t.Fatalf("append: %v", err)
+					}
+
+					raw, err := os.ReadFile(ProjectPath(root, ""))
+					if err != nil {
+						t.Fatal(err)
+					}
+
+					want := testsSection(t, []byte(content))
+					if !strings.Contains(want, "# head") || !strings.Contains(want, "# line") {
+						t.Fatalf("fixture section = %q, want both comments attached to it", want)
+					}
+
+					if got := testsSection(t, raw); got != want {
+						t.Errorf("tests section after remember:\n%s\nwant:\n%s\nfile:\n%s", got, want, raw)
+					}
+
+					if got := loadProject(t, root).Ruleset().Match(identitySubject([]string{"go", "test", "./..."})); got.Decision != DecisionRun {
+						t.Errorf("the remembered rule = %v, want run", got.Decision)
+					}
+				})
+			}
+		}
+	}
+}
+
+type rememberDivergedTest struct {
+	Name     string
+	Loaded   string
+	OnDisk   string
+	Strategy WriteStrategy
+	// Want names whose section the file holds afterward: "loaded", "disk", or "none".
+	Want string
+}
+
+const (
+	divergedBase  = "version: 2\nallow:\n  - prefix: [make]\n"
+	divergedA     = "tests:\n  - command: [make]\n    expect: run\n"
+	divergedB     = "# edited by hand\ntests:\n  - command: [make]\n    expect: prompt # now\n  - shell: make a\n    expect: run\n"
+	divergedBBare = "tests: edited\n"
+)
+
+var rememberDivergedTests = []rememberDivergedTest{
+	{Name: "reload-merge keeps a section edited after load", Loaded: divergedBase + divergedA, OnDisk: divergedBase + divergedB, Strategy: WriteReloadMerge, Want: "disk"},
+	{Name: "reload-merge keeps a section added after load", Loaded: divergedBase, OnDisk: divergedBase + divergedB, Strategy: WriteReloadMerge, Want: "disk"},
+	{Name: "reload-merge keeps a non-list section added after load", Loaded: divergedBase, OnDisk: divergedBase + divergedBBare, Strategy: WriteReloadMerge, Want: "disk"},
+	{Name: "reload-merge keeps a section when the disk dropped the rules", Loaded: divergedBase + divergedA, OnDisk: "version: 2\n" + divergedB, Strategy: WriteReloadMerge, Want: "disk"},
+	{Name: "reload-merge does not bring back a section deleted on disk", Loaded: divergedBase + divergedA, OnDisk: divergedBase, Strategy: WriteReloadMerge, Want: "none"},
+	{Name: "overwrite replaces the disk with the loaded section", Loaded: divergedBase + divergedA, OnDisk: divergedBase + divergedB, Strategy: WriteOverwrite, Want: "loaded"},
+	{Name: "overwrite drops a section added after load", Loaded: divergedBase, OnDisk: divergedBase + divergedB, Strategy: WriteOverwrite, Want: "none"},
+	{Name: "direct refuses and leaves a section edited after load", Loaded: divergedBase + divergedA, OnDisk: divergedBase + divergedB, Strategy: WriteDirect, Want: "disk"},
+}
+
+// Reload-merge rebases on the disk, so a tests section a person edits while cg runs survives a
+// remember. Overwrite writes the snapshot loaded at start and drops every change made since, tests
+// included. That is its documented contract, and the user picks it at the prompt. Direct refuses.
+func TestRememberWithADivergedDisk(t *testing.T) {
+	for _, test := range rememberDivergedTests {
+		t.Run(test.Name, func(t *testing.T) {
+			root := writeProject(t, test.Loaded)
+			s := loadProject(t, root)
+
+			path := ProjectPath(root, "")
+			if err := os.WriteFile(path, []byte(test.OnDisk), 0o600); err != nil {
+				t.Fatal(err)
+			}
+
+			err := s.AppendProjectAllowPrefix([]string{"go", "test"}, test.Strategy)
+			if test.Strategy == WriteDirect {
+				if !errors.Is(err, ErrProjectChanged) {
+					t.Fatalf("append = %v, want ErrProjectChanged", err)
+				}
+			} else if err != nil {
+				t.Fatalf("append: %v", err)
+			}
+
+			raw, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			want := map[string]string{
+				"loaded": testsSection(t, []byte(test.Loaded)),
+				"disk":   testsSection(t, []byte(test.OnDisk)),
+				"none":   "",
+			}[test.Want]
+
+			if got := testsSection(t, raw); got != want {
+				t.Errorf("tests section = %q, want the %s section %q\nfile:\n%s", got, test.Want, want, raw)
 			}
 		})
 	}

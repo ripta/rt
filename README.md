@@ -1018,8 +1018,8 @@ allow:
   nothing until cg restarts. The load also compiles it by running it on `/usr/bin/true`, and a
   profile that is missing or does not compile fails the load. A profile that imports another file
   reads that file at each run. A run whose import broke is refused with the compile error.
-- A version 2 file rejects unknown keys, so a typo such as `sanbox:` fails the load. An older cg
-  rejects a version 2 file outright.
+- A version 2 file rejects unknown keys, so a typo such as `sanbox:` fails the load. The one
+  exception is `tests`, a reserved key. An older cg rejects a version 2 file outright.
 - A sandboxed command execs the path `PATH` found, so a multiplexer shim or a virtualenv
   interpreter keeps working. Its argv[0] is that absolute path. The run record shows the typed
   command and the sandbox name.
@@ -1049,6 +1049,10 @@ allow:
 A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected
 to give each. It guards an edit: a later change that widens or narrows a rule makes a test fail.
 `version: 1` and `version: 2` files both take it. Nothing writes the section but you.
+
+`tests` is a reserved top-level key. The server accepts any value under it and validates none at
+load. A `version: 1` file ignores unknown top-level keys, so a cg that predates the section still
+loads such a file and enforces its rules.
 
 ```yaml
 tests:
