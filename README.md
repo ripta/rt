@@ -510,6 +510,21 @@ with one filter. A standalone `cg run` has no server behind it and carries no
 session. An unmatched session lists nothing rather than erroring. The ID is
 minted fresh per server process, so a `cg mcp` restart begins a new session.
 
+A cg session follows the server process, not the client's conversation. The
+two drift apart. Under Claude Code 2.1.325, observed on 2026-11-21:
+
+| Event | `cg mcp` process | `CLAUDE_CODE_SESSION_ID` seen by `cg mcp` |
+|---|---|---|
+| New session | new | the new session's ID |
+| `/clear` | same | stale: the ID from before the clear |
+| `--resume` | new | the resumed session's ID |
+
+Claude Code passes `CLAUDE_CODE_SESSION_ID` to the server's environment, and
+every command `cg_run` spawns inherits it. The value is fixed when the server spawns.
+A `/clear` starts a new Claude Code session and transcript, but it neither
+restarts `cg mcp` nor updates its environment. So one cg session can span a
+`/clear`, and a resume splits one conversation across two cg sessions.
+
 `cg_run_many` runs a flat pool of commands. Each argv in `commands` runs
 `repeat` times, through at most `parallelism` workers. Parallelism defaults to
 1, which executes runs in listed order with repeats consecutive. `on_error`
