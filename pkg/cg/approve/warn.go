@@ -3,6 +3,7 @@ package approve
 import (
 	"fmt"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -216,29 +217,47 @@ func (rs *Ruleset) coverageWarnings() []Warning {
 		}
 
 		for j := range rs.Allow {
-			if rs.Allow[j].kind == KindPrefix && tokensCover(&rs.Allow[j], wrapper) {
-				out = append(out, Warning{
-					Kind: WarnCoveredByAllow,
-					Message: fmt.Sprintf("allow %s covers every command %s matches, so it decides only "+
-						"when the inner command has no rule of its own. A rule that matches the inner command "+
-						"outranks the prefix. Narrow the prefix rule or remove it to have the wrapper rule "+
-						"judge every inner command.", describeRule(&rs.Allow[j]), "allow "+describeRule(wrapper)),
-				})
+			if w, ok := coveredByAllowWarning(&rs.Allow[j], wrapper); ok {
+				out = append(out, w)
 			}
 		}
 
 		for j := range rs.Deny {
-			if rs.Deny[j].kind == KindPrefix && tokensCover(&rs.Deny[j], wrapper) {
-				out = append(out, Warning{
-					Kind: WarnDeadByDeny,
-					Message: fmt.Sprintf("deny %s refuses every command %s matches, so the "+
-						"wrapper rule is dead.", describeRule(&rs.Deny[j]), "allow "+describeRule(wrapper)),
-				})
+			if w, ok := deadByDenyWarning(&rs.Deny[j], wrapper); ok {
+				out = append(out, w)
 			}
 		}
 	}
 
 	return out
+}
+
+// coveredByAllowWarning reports a wrapper rule that a prefix allow makes pointless.
+func coveredByAllowWarning(cover, wrapper *Rule) (Warning, bool) {
+	if cover.kind != KindPrefix || !tokensCover(cover, wrapper) {
+		return Warning{}, false
+	}
+
+	return Warning{
+		Kind: WarnCoveredByAllow,
+		Message: fmt.Sprintf("allow %s covers every command %s matches, so it decides only "+
+			"when the inner command has no rule of its own. A rule that matches the inner command "+
+			"outranks the prefix. Narrow the prefix rule or remove it to have the wrapper rule "+
+			"judge every inner command.", describeRule(cover), "allow "+describeRule(wrapper)),
+	}, true
+}
+
+// deadByDenyWarning reports a wrapper rule that a prefix deny makes dead.
+func deadByDenyWarning(cover, wrapper *Rule) (Warning, bool) {
+	if cover.kind != KindPrefix || !tokensCover(cover, wrapper) {
+		return Warning{}, false
+	}
+
+	return Warning{
+		Kind: WarnDeadByDeny,
+		Message: fmt.Sprintf("deny %s refuses every command %s matches, so the "+
+			"wrapper rule is dead.", describeRule(cover), "allow "+describeRule(wrapper)),
+	}, true
 }
 
 // tokensCover reports whether the cover rule's tokens are a leading prefix of the
@@ -297,11 +316,11 @@ func describeRule(rule *Rule) string {
 func (r *Rule) Pattern() string {
 	switch r.kind {
 	case KindExact:
-		return "[" + strings.Join(r.Exact, ", ") + "]"
+		return renderTokens(r.Exact)
 	case KindPrefix:
-		return "[" + strings.Join(r.Prefix, ", ") + "]"
+		return renderTokens(r.Prefix)
 	case KindWrapper:
-		return "[" + strings.Join(r.Wrapper, ", ") + "]"
+		return renderTokens(r.Wrapper)
 	case KindGlob:
 		return fmt.Sprintf("%q", r.Glob)
 	case KindRegex:
@@ -309,6 +328,20 @@ func (r *Rule) Pattern() string {
 	}
 
 	return ""
+}
+
+// renderTokens renders argv tokens as a bracketed list. A token that is empty, or holds a space, a
+// comma, a bracket, or a quote, is shown quoted, so `[git status]` as one token never reads as two.
+func renderTokens(tokens []string) string {
+	parts := make([]string, len(tokens))
+	for i, token := range tokens {
+		parts[i] = token
+		if token == "" || strings.ContainsAny(token, " \t\n,[]\"'") {
+			parts[i] = strconv.Quote(token)
+		}
+	}
+
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // WarningMessages reduces warnings to their text, for the output formats that show only the text.

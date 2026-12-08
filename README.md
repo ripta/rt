@@ -1067,6 +1067,43 @@ allow:
 - `cg check` runs the probe in its own shell, so it labels the result as that shell's state. The
   server probes its own process at start, and the two can differ.
 
+### Managing rules with `cg rule`
+
+`cg rule` lists, adds, and removes rules without editing YAML. It writes through the same code the remember
+path uses. It keeps comments and the `tests:` section, takes a cross-process lock, and writes atomically.
+
+```sh
+cg rule ls
+cg rule add allow --kind prefix -- git status
+cg rule add deny --kind prefix --message 'use make test' -- go test
+cg rule add --global allow --kind glob --as-basename -- 'git *'
+cg rule rm deny --kind prefix -- go test
+```
+
+- `ls` shows the built-in, global, and project layers, each rule with its section. A project file that exists
+  and is ignored because an earlier candidate loads is listed as ignored.
+- `add` and `rm` take the section (`deny`, `allow`, or `restrict`), `--kind` (`exact`, `prefix`, `wrapper`,
+  `glob`, or `regex`), and the rule after `--`. An exact, prefix, or wrapper rule takes its tokens. A glob or
+  regex rule takes one pattern. The fields are `--message`, `--as-basename`, `--permit-unsafe-env` (repeatable),
+  and `--sandbox`. The loader's own checks apply, so `--message` on an allow rule is refused.
+- Writes go to the project file. `--global` writes `~/.config/cg/approve.yaml`. The project file resolves
+  like it does for `cg mcp`, from `CLAUDE_PROJECT_DIR` or else the working directory. `--project-root` overrides
+  that, and `--project-config` picks the candidate file names. Every write prints the absolute path it changed.
+- A rule's identity is its kind and payload. Adding a rule with the same identity and every field the same
+  changes nothing and reports `unchanged`. Adding one that differs in any other field is refused. `--replace`
+  swaps every such entry in one write and reports `replaced`. `rm` removes every entry with that kind and payload
+  from that section of that file, and ignores the other rule flags. When none matches, it exits 1 and says where
+  the rule exists instead. Built-in rules are compiled in and cannot be removed.
+- Text output quotes a token that is empty or holds a space, comma, bracket, or quote, so `["git status"]` and
+  `[git, status]` read differently. `add` refuses an empty token.
+- Rule warnings, such as a wrapper rule ending on a bare flag, print on stderr. They do not change the exit code.
+- A running `cg mcp` never adopts a change. Restart or reconnect it. The text output says so after a write.
+- `-o json` prints each result as JSON on stdout. A refused write prints a JSON object with an `error` field
+  whose `code` is `conflict`, `not_found`, `lock_timeout`, or `failed`. Exit codes: 0 success, 1 a refused or
+  failed change, 2 a bad invocation or a rules file that does not load.
+- In the JSON of `add` and `rm`, `count` is the number of existing entries the write touched. It is 0 for
+  `added` and `unchanged`, the number of entries swapped out for `replaced`, and the number deleted for `removed`.
+
 ### Tests
 
 A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected

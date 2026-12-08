@@ -64,7 +64,7 @@ func (f ruleFiles) summaries(t *testing.T) []string {
 
 	var out []string
 	for _, l := range f.load(t).ListRules() {
-		if l.Layer == builtinLayerLabel {
+		if l.Layer == BuiltinLayerLabel {
 			continue
 		}
 
@@ -494,10 +494,10 @@ func TestBuiltinLayerIsReadOnly(t *testing.T) {
 	s := newRuleFiles(t, "", "").load(t)
 	rule := NewRule(KindPrefix, []string{"bash"}, "")
 
-	if _, err := s.Remove(builtinLayerLabel, SectionDeny, rule, WriteFresh); !errors.Is(err, ErrBuiltinRule) {
+	if _, err := s.Remove(BuiltinLayerLabel, SectionDeny, rule, WriteFresh); !errors.Is(err, ErrBuiltinRule) {
 		t.Errorf("Remove error = %v, want ErrBuiltinRule", err)
 	}
-	if _, err := s.Add(builtinLayerLabel, SectionDeny, rule, AddOptions{Strategy: WriteFresh}); !errors.Is(err, ErrBuiltinRule) {
+	if _, err := s.Add(BuiltinLayerLabel, SectionDeny, rule, AddOptions{Strategy: WriteFresh}); !errors.Is(err, ErrBuiltinRule) {
 		t.Errorf("Add error = %v, want ErrBuiltinRule", err)
 	}
 	if _, err := s.Add("elsewhere", SectionDeny, rule, AddOptions{}); err == nil {
@@ -516,7 +516,7 @@ func TestListRulesLabelsEveryLayer(t *testing.T) {
 	}
 
 	for i, l := range listed[:len(BuiltinDenyRules())] {
-		if l.Layer != builtinLayerLabel || l.Section != SectionDeny {
+		if l.Layer != BuiltinLayerLabel || l.Section != SectionDeny {
 			t.Errorf("listed[%d] = %s %s, want builtin deny", i, l.Layer, l.Section)
 		}
 	}
@@ -968,6 +968,25 @@ func TestRefusedWriteLeavesTheStoreUnchanged(t *testing.T) {
 			}
 			if got := readFile(t, f.Project); got != file {
 				t.Errorf("file changed:\n%s", got)
+			}
+		})
+	}
+}
+
+// An authored rule with an empty token names no program or argument. The refusal covers every
+// section and token kind, and writes nothing.
+func TestAddRefusesAnEmptyToken(t *testing.T) {
+	for _, kind := range []RuleKind{KindExact, KindPrefix, KindWrapper} {
+		t.Run(kind.String(), func(t *testing.T) {
+			f := newRuleFiles(t, "", "")
+			s := f.load(t)
+
+			_, err := s.Add(ProjectLayerLabel, SectionAllow, NewRule(kind, []string{"git", ""}, ""), AddOptions{Strategy: WriteFresh})
+			if !errors.Is(err, ErrEmptyToken) {
+				t.Fatalf("Add error = %v, want ErrEmptyToken", err)
+			}
+			if _, statErr := os.Stat(f.Project); statErr == nil {
+				t.Error("a refused add created the file")
 			}
 		})
 	}

@@ -182,7 +182,7 @@ func (l ruleLayer) String() string {
 	case layerGlobal:
 		return GlobalLayerLabel
 	case layerBuiltin:
-		return builtinLayerLabel
+		return BuiltinLayerLabel
 	default:
 		return ProjectLayerLabel
 	}

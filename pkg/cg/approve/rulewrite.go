@@ -86,6 +86,10 @@ var (
 	ErrRuleConflict = errors.New("a rule with that kind and payload exists with different fields")
 )
 
+// ErrEmptyToken reports an authored exact, prefix, or wrapper rule with an empty token. An empty
+// token names no program or argument, so the rule could only be a mistake.
+var ErrEmptyToken = errors.New("a rule token must not be empty")
+
 // RuleLocation is a place a rule exists, for the hint a failed remove gives.
 type RuleLocation struct {
 	Layer   string  `json:"layer"`
@@ -93,7 +97,7 @@ type RuleLocation struct {
 }
 
 func (l RuleLocation) String() string {
-	if l.Layer == builtinLayerLabel {
+	if l.Layer == BuiltinLayerLabel {
 		return "built-in " + string(l.Section)
 	}
 
@@ -203,7 +207,7 @@ func (s *Store) ListRules() []ListedRule {
 	var out []ListedRule
 
 	for _, rule := range builtinDenyRules() {
-		out = append(out, ListedRule{Layer: builtinLayerLabel, Section: SectionDeny, Rule: rule})
+		out = append(out, ListedRule{Layer: BuiltinLayerLabel, Section: SectionDeny, Rule: rule})
 	}
 
 	for _, t := range []layerTarget{s.target(GlobalLayerLabel), s.target(ProjectLayerLabel)} {
@@ -253,7 +257,7 @@ func (s *Store) writableTarget(name string) (layerTarget, error) {
 	switch name {
 	case GlobalLayerLabel, ProjectLayerLabel:
 		return s.target(name), nil
-	case builtinLayerLabel:
+	case BuiltinLayerLabel:
 		return layerTarget{}, ErrBuiltinRule
 	}
 
@@ -431,7 +435,7 @@ func (s *Store) elsewhere(t layerTarget, section Section, rule *Rule, root *yaml
 	}
 
 	if containsPayload(builtinDenyRules(), rule) {
-		out = append(out, RuleLocation{Layer: builtinLayerLabel, Section: SectionDeny})
+		out = append(out, RuleLocation{Layer: BuiltinLayerLabel, Section: SectionDeny})
 	}
 
 	return out
@@ -528,6 +532,10 @@ func validateAuthored(rule *Rule, section Section) error {
 	payload := len(tokensOf(rule)) > 0 || rule.Glob != "" || rule.Regex != ""
 	if !payload {
 		return fmt.Errorf("a %s rule needs a payload", rule.kind)
+	}
+
+	if slices.Contains(tokensOf(rule), "") {
+		return ErrEmptyToken
 	}
 
 	switch {

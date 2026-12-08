@@ -70,3 +70,16 @@ func TestHelpUnderMulticallMount(t *testing.T) {
 		t.Error("rt cg help nonesuch succeeded, want an error")
 	}
 }
+
+func TestRuleCommandRegistered(t *testing.T) {
+	out, err := runCgCommand("rule", "--help")
+	if err != nil {
+		t.Fatalf("cg rule --help: %v", err)
+	}
+
+	for _, want := range []string{"ls", "add", "rm"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("cg rule --help = %q, want subcommand %q", out, want)
+		}
+	}
+}
