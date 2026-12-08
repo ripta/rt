@@ -25,8 +25,26 @@ type gate struct {
 	store        *approve.Store
 	blindlyAllow bool
 
+	// invocation is the command that runs this server's cg, such as "cg" or "rt cg". It names the
+	// help topic in refusals that ask for a rule edit. Empty means a standalone cg.
+	invocation string
+
 	pendingOnce sync.Once
 	pendingApps *pendingStore
+}
+
+// invocationName is nil-safe for a server built without a gate.
+func (g *gate) invocationName() string {
+	if g == nil {
+		return ""
+	}
+
+	return g.invocation
+}
+
+// rulesHelp is the command that prints the rules reference, as this server's cg is invoked.
+func (g *gate) rulesHelp() string {
+	return model.RulesHelpCommand(g.invocation)
 }
 
 // ruleWarnings returns the warnings for the rules the server holds now, for cg_info. They go to
@@ -37,6 +55,16 @@ func (g *gate) ruleWarnings() []string {
 	}
 
 	return approve.WarningMessages(g.store.Warnings())
+}
+
+// ruleFiles lists the rules files the server holds, for cg_info. The state of each is what the
+// server saw at load, so a restart is what makes a later change to a file count.
+func (g *gate) ruleFiles() []approve.RuleFile {
+	if g == nil || g.store == nil {
+		return nil
+	}
+
+	return g.store.RuleFiles()
 }
 
 // pending returns the store of calls waiting on the user, creating it on first use so a gate
@@ -174,25 +202,22 @@ func (g *gate) check(call approvalCall) (gateOutcome, error) {
 		}
 	}
 
-	needs, asks, verdicts, plans, err := g.evaluateAll(call)
-	if err != nil {
-		return gateOutcome{}, err
+	d := g.decide(g.livePolicy(), call)
+
+	switch d.Kind {
+	case decisionRefuse, decisionFailClosed:
+		return gateOutcome{}, d.Err
+	case decisionRun:
+		if entry == nil {
+			return d.Outcome, nil
+		}
+	case decisionPrompt:
+		if entry == nil {
+			return g.request(call, d.Needs, d.Asks, d.Verdicts, d.Plans)
+		}
 	}
 
-	if len(needs) == 0 && len(asks) == 0 && entry == nil {
-		return g.permitted(call, verdicts, plans, nil)
-	}
-	if len(asks) > 0 && !call.CanPrompt {
-		return gateOutcome{}, nestedFailClosedError(call.Tool, asks, plans)
-	}
-	if len(needs) > 0 && !call.CanPrompt {
-		return gateOutcome{}, g.failClosedError(call.Tool)
-	}
-	if entry == nil {
-		return g.request(call, needs, asks, verdicts, plans)
-	}
-
-	outcome, err := g.answer(call, entry, needs, asks, verdicts, plans)
+	outcome, err := g.answer(call, entry, d.Needs, d.Asks, d.Verdicts, d.Plans)
 	if err != nil {
 		return gateOutcome{}, err
 	}
@@ -202,12 +227,14 @@ func (g *gate) check(call approvalCall) (gateOutcome, error) {
 
 	// A remembered rule may now decide a layer, and the pin follows the rule that decides it. So
 	// the commands are judged again against the rules as they stand after the answers.
-	_, _, verdicts, plans, err = g.evaluateAll(call)
+	p := g.livePolicy()
+
+	_, _, verdicts, plans, err := g.evaluateAll(p, call)
 	if err != nil {
 		return gateOutcome{}, err
 	}
 
-	permitted, err := g.permitted(call, verdicts, plans, outcome.NestedApproved)
+	permitted, err := g.permitted(p, call, verdicts, plans, outcome.NestedApproved)
 	if err != nil {
 		return gateOutcome{}, err
 	}
@@ -216,20 +243,98 @@ func (g *gate) check(call approvalCall) (gateOutcome, error) {
 	return outcome, nil
 }
 
+// policy is the ruleset a decision reads, and the project file its refusals name. The live policy is
+// the server's own. A restart policy is a freshly loaded one, which a restarted server would hold.
+type policy struct {
+	rules       *approve.Ruleset
+	projectPath string
+
+	// restart marks a policy built by a load this call made. The load probed each sandbox itself, so
+	// a refusal that quotes a probe's stderr would hand back what the sandbox profile read.
+	restart bool
+}
+
+// livePolicy is the rules the server holds now, remembered rules included.
+func (g *gate) livePolicy() policy {
+	return policy{rules: g.store.Ruleset(), projectPath: g.store.Project.Path}
+}
+
+// decisionKind is what the gate does with a call, before it asks or runs anything.
+type decisionKind int
+
+const (
+	// decisionRun means every command may run.
+	decisionRun decisionKind = iota
+
+	// decisionRefuse means a command is refused outright, by a rule, an env check, or a sandbox
+	// that cannot be applied.
+	decisionRefuse
+
+	// decisionPrompt means a command needs the user's approval, and the client can ask for it.
+	decisionPrompt
+
+	// decisionFailClosed means a command needs the user's approval and the client cannot ask for it.
+	decisionFailClosed
+)
+
+// gateDecision is what the gate decides for a call from the rules alone. It holds nothing about a
+// pending approval, so asking for one never changes it. Verdicts and Plans cover the commands judged,
+// which on a refusal is every command up to and including the one refused.
+//
+// Err is the refusal text for decisionRefuse and decisionFailClosed. Outcome is the permitted call for
+// decisionRun.
+type gateDecision struct {
+	Kind     decisionKind
+	Err      error
+	Needs    []int
+	Asks     []int
+	Verdicts []approve.Verdict
+	Plans    []sandboxPlan
+	Outcome  gateOutcome
+}
+
+// decide judges every command in the call against p. It is the one place the gate's branches live.
+// It reads no pending approval and writes nothing.
+func (g *gate) decide(p policy, call approvalCall) gateDecision {
+	needs, asks, verdicts, plans, err := g.evaluateAll(p, call)
+	d := gateDecision{Needs: needs, Asks: asks, Verdicts: verdicts, Plans: plans}
+
+	switch {
+	case err != nil:
+		d.Kind, d.Err = decisionRefuse, err
+	case len(needs) == 0 && len(asks) == 0:
+		d.Outcome, d.Err = g.permitted(p, call, verdicts, plans, nil)
+		if d.Err != nil {
+			d.Kind = decisionRefuse
+		}
+	case len(asks) > 0 && !call.CanPrompt:
+		d.Kind, d.Err = decisionFailClosed, nestedFailClosedError(call.Tool, asks, plans)
+	case len(needs) > 0 && !call.CanPrompt:
+		d.Kind, d.Err = decisionFailClosed, g.failClosedError(p, call.Tool)
+	default:
+		d.Kind = decisionPrompt
+	}
+
+	return d
+}
+
 // evaluateAll judges every command in the call. needs are the commands that want a rule prompt, and
 // asks the commands whose sandbox wants a prompt before it is skipped. A command is never in both,
 // since a prompt-approved command has no rule and so no sandbox.
-func (g *gate) evaluateAll(call approvalCall) (needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan, err error) {
+//
+// On an error it returns the verdicts and plans judged so far, the failing command's included, so a
+// caller can still describe the refusal.
+func (g *gate) evaluateAll(p policy, call approvalCall) (needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan, err error) {
 	verdicts = make([]approve.Verdict, len(call.Argvs))
 	plans = make([]sandboxPlan, len(call.Argvs))
 
 	for i := range call.Argvs {
-		v, plan, err := g.evaluate(call, i)
-		if err != nil {
-			return nil, nil, nil, nil, err
-		}
-
+		v, plan, err := g.evaluate(p, call, i)
 		verdicts[i], plans[i] = v, plan
+
+		if err != nil {
+			return nil, nil, verdicts[:i+1], plans[:i+1], err
+		}
 
 		switch {
 		case v.Decision == approve.DecisionPrompt:
@@ -266,10 +371,10 @@ const (
 //
 // Under allow-all the pins apply only to a sandboxed command, since the sandbox profile approves the
 // command and its inner layers as one. Other commands under this mode run as they always have.
-func (g *gate) permitted(call approvalCall, verdicts []approve.Verdict, plans []sandboxPlan, approved []int) (gateOutcome, error) {
+func (g *gate) permitted(p policy, call approvalCall, verdicts []approve.Verdict, plans []sandboxPlan, approved []int) (gateOutcome, error) {
 	out := gateOutcome{Rewrites: pinnedPaths(verdicts), Sandboxes: make([]*approve.Sandbox, len(verdicts)), Skips: make([]string, len(verdicts))}
 
-	allowAll := g.blindlyAllow || g.store.Ruleset().Mode == approve.ModeAllowAll
+	allowAll := g.blindlyAllow || p.rules.Mode == approve.ModeAllowAll
 
 	for i, plan := range plans {
 		out.Sandboxes[i] = plan.Sandbox
@@ -292,6 +397,20 @@ func (g *gate) permitted(call approvalCall, verdicts []approve.Verdict, plans []
 	return out, nil
 }
 
+// sandboxRefusal is a refusal because the sandbox a rule names cannot be applied. It carries the
+// refusal's text unchanged and says whether the cause is the rules or the machine, so a test reads
+// the cause without parsing text.
+type sandboxRefusal struct {
+	msg  string
+	kind approve.SandboxBlock
+}
+
+func (e *sandboxRefusal) Error() string { return e.msg }
+
+func newSandboxRefusal(kind approve.SandboxBlock, format string, args ...any) error {
+	return &sandboxRefusal{msg: fmt.Sprintf(format, args...), kind: kind}
+}
+
 // sandboxFor works out what a verdict's sandbox asks of the run, and refuses a command whose
 // sandbox cannot be applied. A rule that names a sandbox never runs without it, except through
 // already_sandboxed: run, or an ask the user approves.
@@ -300,26 +419,26 @@ func (g *gate) permitted(call approvalCall, verdicts []approve.Verdict, plans []
 // resolve, since sandbox-exec would search PATH for it, and a profile the load probe could not
 // confirm applies. Under an outer sandbox the stored class is nested, and already_sandboxed decides.
 // Any other class refuses under every value, with the probe's stderr.
-func (g *gate) sandboxFor(tool string, v approve.Verdict, resolved *model.Resolution) (sandboxPlan, error) {
+func (g *gate) sandboxFor(p policy, tool string, v approve.Verdict, resolved *model.Resolution) (sandboxPlan, error) {
 	name := v.Sandbox()
 	if name == "" {
 		return sandboxPlan{}, nil
 	}
 
-	sb, ok := g.store.Ruleset().Sandbox(name)
+	sb, ok := p.rules.Sandbox(name)
 	if !ok {
-		return sandboxPlan{}, fmt.Errorf("%s refused: the rule that allows the command names sandbox %q, which is not defined", tool, name)
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockUndefined, "%s refused: the rule that allows the command names sandbox %q, which is not defined", tool, name)
 	}
 
 	if sb.Seatbelt == nil {
-		return sandboxPlan{}, fmt.Errorf("%s refused: the rule that allows the command names sandbox %q, which has no block for this platform (%s). It defines: %s",
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: the rule that allows the command names sandbox %q, which has no block for this platform (%s). It defines: %s",
 			tool, name, runtime.GOOS, strings.Join(sb.Declared, ", "))
 	}
 
 	switch sb.Seatbelt.Class {
 	case model.SandboxApplies:
 		if resolved == nil || resolved.Resolved == "" {
-			return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q needs the command's executable path, and it did not resolve", tool, name)
+			return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q needs the command's executable path, and it did not resolve", tool, name)
 		}
 
 		return sandboxPlan{Sandbox: sb}, nil
@@ -332,13 +451,23 @@ func (g *gate) sandboxFor(tool string, v approve.Verdict, resolved *model.Resolu
 			return sandboxPlan{Sandbox: sb, Ask: true}, nil
 		}
 
-		return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q cannot be applied because cg is already inside another sandbox, which Seatbelt cannot nest (the profile check at load reported: %s). "+
+		reported := ""
+		if !p.restart {
+			reported = fmt.Sprintf(" (the profile check at load reported: %s)", sb.Seatbelt.ProbeStderr)
+		}
+
+		return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q cannot be applied because cg is already inside another sandbox, which Seatbelt cannot nest%s. "+
 			"already_sandboxed is %s for it; set already_sandboxed to run or ask in %s to run the command without the profile",
-			tool, name, sb.Seatbelt.ProbeStderr, sb.Seatbelt.AlreadySandboxed, sb.File)
+			tool, name, reported, sb.Seatbelt.AlreadySandboxed, sb.File)
 	}
 
-	return sandboxPlan{}, fmt.Errorf("%s refused: sandbox %q cannot be applied: the profile check at load classified it as %s: %s",
-		tool, name, sb.Seatbelt.Class, sb.Seatbelt.ProbeStderr)
+	classified := ""
+	if !p.restart {
+		classified = ": " + sb.Seatbelt.ProbeStderr
+	}
+
+	return sandboxPlan{}, newSandboxRefusal(approve.BlockHost, "%s refused: sandbox %q cannot be applied: the profile check at load classified it as %s%s",
+		tool, name, sb.Seatbelt.Class, classified)
 }
 
 // nestedFailClosedError refuses commands that wait on a prompt the client cannot show. It points at
@@ -408,29 +537,29 @@ func pinnedPaths(verdicts []approve.Verdict) []map[int]string {
 //
 // Under --blindly-allow only the allow tier ranks, since the mode skips every other check. The plan
 // is what the deciding rule's sandbox asks of the run.
-func (g *gate) evaluate(call approvalCall, i int) (approve.Verdict, sandboxPlan, error) {
+func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sandboxPlan, error) {
 	resolved := call.Resolutions[i]
 	subject := approve.Subject{Argv: call.Argvs[i], Canonical: resolved.CanonicalArgv(), Resolved: resolved.ResolvedArgv()}
 
 	if g.blindlyAllow {
-		v := g.store.Ruleset().EvaluateAllowAll(subject, approve.CommandResolver(call.Cwd))
+		v := p.rules.EvaluateAllowAll(subject, approve.CommandResolver(call.Cwd))
 		if v.Decision == approve.DecisionRefuse {
 			return v, sandboxPlan{}, refusalError(call.Tool, v)
 		}
 
-		plan, err := g.sandboxFor(call.Tool, v, resolved)
+		plan, err := g.sandboxFor(p, call.Tool, v, resolved)
 
 		return v, plan, err
 	}
 
-	v := g.store.Ruleset().Evaluate(subject, call.Env, approve.CommandResolver(call.Cwd))
+	v := p.rules.Evaluate(subject, call.Env, approve.CommandResolver(call.Cwd))
 	if v.Decision != approve.DecisionRefuse {
-		plan, err := g.sandboxFor(call.Tool, v, resolved)
+		plan, err := g.sandboxFor(p, call.Tool, v, resolved)
 
 		return v, plan, err
 	}
 	if len(v.BadEnvs) > 0 {
-		return v, sandboxPlan{}, envRefusalError(call.Tool, v, g.store.Project.Path)
+		return v, sandboxPlan{}, envRefusalError(call.Tool, v, p.projectPath, g.rulesHelp())
 	}
 
 	return v, sandboxPlan{}, refusalError(call.Tool, v)
@@ -511,15 +640,15 @@ func ruleLabels(list string, rules []*approve.Rule) string {
 // (Rule non-nil) points at permit_unsafe_envs; an unmatched command (Rule nil)
 // has no rule to carry an exemption, so the message points at the project file instead.
 // Behind a wrapper rule, the message names the layer and the rule that lacked the permit.
-func envRefusalError(tool string, v approve.Verdict, projectPath string) error {
+func envRefusalError(tool string, v approve.Verdict, projectPath, rulesHelp string) error {
 	bad := strings.Join(v.BadEnvs, ", ")
 	if layer, ok := refusingLayer(v); ok && v.Rule != nil {
-		return fmt.Errorf("%s refused: env override sets %s, which %s on %s does not permit; list them under permit_unsafe_envs to allow", tool, bad, ruleLabel("allow", v.Rule), layerName(layer))
+		return fmt.Errorf("%s refused: env override sets %s, which %s on %s does not permit; list them under permit_unsafe_envs to allow; run `%s` for the rule syntax", tool, bad, ruleLabel("allow", v.Rule), layerName(layer), rulesHelp)
 	}
 	if v.Rule != nil {
-		return fmt.Errorf("%s refused: env override sets %s, which the matching allow rule does not permit; list them under permit_unsafe_envs to allow", tool, bad)
+		return fmt.Errorf("%s refused: env override sets %s, which the matching allow rule does not permit; list them under permit_unsafe_envs to allow; run `%s` for the rule syntax", tool, bad, rulesHelp)
 	}
-	return fmt.Errorf("%s refused: env override sets %s, which a prompted command cannot permit; add an allow rule with permit_unsafe_envs to %s", tool, bad, projectPath)
+	return fmt.Errorf("%s refused: env override sets %s, which a prompted command cannot permit; add an allow rule with permit_unsafe_envs to %s; run `%s` for the rule syntax", tool, bad, projectPath, rulesHelp)
 }
 
 // refusingLayer returns the layer a wrapper chain refused at. It reports false when no wrapper
@@ -554,8 +683,8 @@ func ruleLabel(list string, rule *approve.Rule) string {
 // failClosedError builds the error for a command that matched neither allow
 // nor deny when no interactive prompt is available. The message points at the
 // ways to permit the command.
-func (g *gate) failClosedError(tool string) error {
-	return fmt.Errorf("%s refused: no rule matched and the client cannot prompt for approval; add an allow rule to %s or start cg mcp with --blindly-allow", tool, g.store.Project.Path)
+func (g *gate) failClosedError(p policy, tool string) error {
+	return fmt.Errorf("%s refused: no rule matched and the client cannot prompt for approval; add an allow rule to %s or start cg mcp with --blindly-allow; run `%s` for the rule syntax", tool, p.projectPath, g.rulesHelp())
 }
 
 // elicitationAvailable reports whether the calling client advertised the

@@ -1,6 +1,7 @@
 package approve
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/url"
@@ -10,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 
 	"gopkg.in/yaml.v3"
 
@@ -124,9 +126,49 @@ const (
 
 // sandboxBackend is the Seatbelt backend selection and its probe, injected so a test can run on any
 // platform and outside a sandbox. A zero backend resolves to the running OS and the real probe.
+//
+// A fresh load sets the rest. read replaces the profile reader, ctx stops the load when a call ends,
+// and maxDefs caps the definitions it compiles. A zero value means no guard.
 type sandboxBackend struct {
 	platform string
 	probe    func(profile string, defines []string) model.SandboxProbe
+
+	read    func(path string) ([]byte, error)
+	ctx     context.Context
+	maxDefs int
+}
+
+func (b sandboxBackend) readProfile(path string) ([]byte, error) {
+	if b.read != nil {
+		return b.read(path)
+	}
+
+	return os.ReadFile(path)
+}
+
+// memoizeProbe wraps a probe so one profile text with one set of defines is probed once. A lint run
+// builds each layer's sandboxes twice, once for the merged pass and once for the layer's own tests,
+// and a probe costs a sandbox-exec.
+func memoizeProbe(probe func(profile string, defines []string) model.SandboxProbe) func(profile string, defines []string) model.SandboxProbe {
+	var mu sync.Mutex
+
+	seen := map[string]model.SandboxProbe{}
+
+	return func(profile string, defines []string) model.SandboxProbe {
+		key := strings.Join(append([]string{profile}, defines...), "\x00")
+
+		mu.Lock()
+		defer mu.Unlock()
+
+		if got, ok := seen[key]; ok {
+			return got
+		}
+
+		got := probe(profile, defines)
+		seen[key] = got
+
+		return got
+	}
 }
 
 func newSandboxBackend(opts LoadOptions) sandboxBackend {
@@ -280,6 +322,9 @@ func sortedKeys[V any](m map[string]V) []string {
 
 // strictKeys reports every key a version 2 document does not know, with its line. A typo such as
 // `sanbox: go` would otherwise fail open. Names under sandboxes and keys under params are data.
+//
+// The tests key is known and its value is never read here. A malformed test must not stop a server
+// from starting, so only the tools that check tests parse it.
 func strictKeys(root *yaml.Node) []error {
 	if root == nil {
 		return nil
@@ -299,7 +344,7 @@ func strictKeys(root *yaml.Node) []error {
 		return func(k string) bool { return slices.Contains(names, k) }
 	}
 
-	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes"))
+	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes", "tests"))
 
 	isRuleKey := func(k string) bool {
 		if _, ok := ruleKindKeys[k]; ok {
@@ -339,14 +384,28 @@ type sandboxSource struct {
 // freezeSandboxes merges the two layers' definitions, project winning, and freezes the winners. It
 // checks that every rule's sandbox is defined in one of the files. Only a winning definition is read
 // or probed.
-func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend) (map[string]*Sandbox, error) {
+//
+// With lenient set, an undefined name is returned in unchecked and does not fail the freeze. The
+// name may be defined in a file that could not be read.
+func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend, lenient bool) (frozen map[string]*Sandbox, unchecked []error, err error) {
 	sources := sandboxSources(global, project)
 
-	errs := undefinedSandboxes(sources, project, global)
+	if backend.maxDefs > 0 && len(sources) > backend.maxDefs {
+		return nil, nil, &NotEvaluatedError{Reason: fmt.Sprintf("the rules define %d sandboxes, over the %d a restart check compiles, so none was compiled", len(sources), backend.maxDefs)}
+	}
 
-	frozen := make(map[string]*Sandbox, len(sources))
+	errs := undefinedSandboxes(sources, project, global)
+	if lenient {
+		unchecked, errs = unverifiableSandboxes(errs), nil
+	}
+
+	frozen = make(map[string]*Sandbox, len(sources))
 
 	for _, name := range sortedKeys(sources) {
+		if backend.ctx != nil && backend.ctx.Err() != nil {
+			return nil, nil, &NotEvaluatedError{Reason: "was stopped because the call ended, so the sandboxes were not all compiled"}
+		}
+
 		sb, err := freezeSandbox(name, sources[name], projectRoot, env, backend)
 		if err != nil {
 			errs = append(errs, err)
@@ -357,10 +416,10 @@ func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, b
 	}
 
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, nil, errors.Join(errs...)
 	}
 
-	return frozen, nil
+	return frozen, unchecked, nil
 }
 
 // undefinedSandboxes reports each allow rule, in either layer, that names a sandbox no definition in
@@ -376,13 +435,41 @@ func undefinedSandboxes(sources map[string]sandboxSource, layers ...Layer) []err
 		for i := range layer.Doc.Allow {
 			rule := &layer.Doc.Allow[i]
 			if _, ok := sources[rule.Sandbox]; rule.Sandbox != "" && !ok {
-				errs = append(errs, fmt.Errorf("%s: %s names sandbox %q, which neither the project nor the global rules file defines",
-					layer.Path, describeRule(rule), rule.Sandbox))
+				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: describeRule(rule), name: rule.Sandbox})
 			}
 		}
 	}
 
 	return errs
+}
+
+// undefinedSandboxError is a rule that names a sandbox no loaded file defines.
+type undefinedSandboxError struct {
+	file, rule, name string
+}
+
+func (e *undefinedSandboxError) Error() string {
+	return fmt.Sprintf("%s: %s names sandbox %q, which neither the project nor the global rules file defines", e.file, e.rule, e.name)
+}
+
+// unverifiable rewords the finding for a build that could not read one of the files.
+func (e *undefinedSandboxError) unverifiable() error {
+	return fmt.Errorf("%s: %s names sandbox %q, which this file does not define. The other rules file could not be read, so it is not checked",
+		e.file, e.rule, e.name)
+}
+
+// unverifiableSandboxes rewords each undefined-sandbox error as an unchecked one.
+func unverifiableSandboxes(errs []error) []error {
+	out := make([]error, 0, len(errs))
+
+	for _, err := range errs {
+		var undefined *undefinedSandboxError
+		if errors.As(err, &undefined) {
+			out = append(out, undefined.unverifiable())
+		}
+	}
+
+	return out
 }
 
 // sandboxSources merges the layers' definitions, project winning.
@@ -428,8 +515,13 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 		return fail("%v", err)
 	}
 
-	raw, err := os.ReadFile(path)
+	raw, err := backend.readProfile(path)
 	if err != nil {
+		var guard *NotEvaluatedError
+		if errors.As(err, &guard) {
+			return nil, err
+		}
+
 		return fail("reading profile: %v", err)
 	}
 

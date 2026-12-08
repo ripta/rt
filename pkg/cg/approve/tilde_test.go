@@ -298,11 +298,11 @@ func TestTildeCoverageThroughMergedLint(t *testing.T) {
 		t.Fatalf("Diagnose: %v", err)
 	}
 
-	merged, ok := MergedWarnings(global, project)
-	if !ok {
-		t.Fatal("MergedWarnings ok = false")
+	merged := DiagnoseMerged(global, project)
+	if merged.Skipped {
+		t.Fatal("DiagnoseMerged skipped")
 	}
-	if got := sortedKinds(merged); !slices.Equal(got, []WarningKind{WarnCoveredByAllow}) {
+	if got := sortedKinds(merged.Warnings); !slices.Equal(got, []WarningKind{WarnCoveredByAllow}) {
 		t.Errorf("merged kinds = %v, want the covering prefix", got)
 	}
 }

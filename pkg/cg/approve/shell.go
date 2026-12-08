@@ -1,4 +1,4 @@
-package approvecmd
+package approve
 
 import (
 	"strings"
@@ -7,7 +7,7 @@ import (
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// extractShellCommands parses src as a Bash command line and returns the argv
+// ShellCommands parses src as a Bash command line and returns the argv
 // of every simple command it contains. It walks the full syntax tree, not just
 // the top-level statement list, so a command reached through chaining (&&, ||,
 // |, ;, &), a subshell, a compound command body (if/for/while/case/{ }), or a
@@ -29,7 +29,7 @@ import (
 // canonicalizes to a lookup failure, so a command built from unresolved
 // dynamic content falls through to the existing prompt-or-refuse handling for
 // an unmatched or unresolvable command rather than being silently allowed.
-func extractShellCommands(src string) ([][]string, error) {
+func ShellCommands(src string) ([][]string, error) {
 	f, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(src), "")
 	if err != nil {
 		return nil, err
@@ -53,4 +53,32 @@ func extractShellCommands(src string) ([][]string, error) {
 	})
 
 	return commands, nil
+}
+
+// AggregateDecision reduces per-command verdicts to one overall decision for a shell string: any
+// refusal refuses, else any prompt prompts, else it runs. This mirrors the deny > allow > restrict >
+// prompt precedence a single command already gets, extended across the commands a string contains.
+func AggregateDecision(verdicts []Verdict) Decision {
+	decisions := make([]Decision, len(verdicts))
+	for i, v := range verdicts {
+		decisions[i] = v.Decision
+	}
+
+	return AggregateDecisions(decisions)
+}
+
+// AggregateDecisions is AggregateDecision over bare decisions.
+func AggregateDecisions(decisions []Decision) Decision {
+	agg := DecisionRun
+
+	for _, d := range decisions {
+		switch d {
+		case DecisionRefuse:
+			return DecisionRefuse
+		case DecisionPrompt:
+			agg = DecisionPrompt
+		}
+	}
+
+	return agg
 }

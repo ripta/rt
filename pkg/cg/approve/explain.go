@@ -180,10 +180,10 @@ func (s rankShape) String() string {
 func (l ruleLayer) String() string {
 	switch l {
 	case layerGlobal:
-		return "global"
+		return GlobalLayerLabel
 	case layerBuiltin:
-		return "builtin"
+		return builtinLayerLabel
 	default:
-		return "project"
+		return ProjectLayerLabel
 	}
 }

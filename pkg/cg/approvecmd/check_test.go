@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/spf13/cobra"
+
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
@@ -362,5 +364,63 @@ func TestCheckListsNothingWhenNoAllowMatched(t *testing.T) {
 	text, _ := runCheck(t, t.TempDir(), undercountRules, "--", "make", "test")
 	if strings.Contains(text, "matching allows") {
 		t.Errorf("text should not list matches:\n%s", text)
+	}
+}
+
+func TestCheckHintsPointAtRulesHelp(t *testing.T) {
+	root := t.TempDir()
+
+	out, _ := runCheck(t, root, "version: 1\n", "--", "git", "status")
+	if !strings.Contains(out, "`cg help rules`") {
+		t.Errorf("no-rule hint lacks the pointer: %q", out)
+	}
+
+	out, _ = runCheck(t, root, "version: 1\nallow:\n  - prefix: [echo]\n", "--env", "LD_PRELOAD=x", "--", "echo", "hi")
+	if !strings.Contains(out, "`cg help rules`") {
+		t.Errorf("env hint lacks the pointer: %q", out)
+	}
+
+	out, _ = runCheck(t, root, "version: 1\ndeny:\n  - prefix: [rm]\n", "--", "rm", "x")
+	if strings.Contains(out, "help rules") {
+		t.Errorf("deny verdict carries a pointer: %q", out)
+	}
+}
+
+func TestRulesHelpCommandUnderMulticall(t *testing.T) {
+	rt := &cobra.Command{Use: "rt"}
+	cg := &cobra.Command{Use: "cg"}
+	check := NewCheckCommand()
+	rt.AddCommand(cg)
+	cg.AddCommand(check)
+
+	if got := rulesHelpCommand(check); got != "rt cg help rules" {
+		t.Errorf("rulesHelpCommand = %q, want rt cg help rules", got)
+	}
+	if got := rulesHelpCommand(NewLintCommand()); got != "cg help rules" {
+		t.Errorf("parentless rulesHelpCommand = %q, want cg help rules", got)
+	}
+}
+
+func TestCheckAndLintHelpDocumentStdinCandidate(t *testing.T) {
+	for _, c := range []*cobra.Command{NewCheckCommand(), NewLintCommand()} {
+		if !strings.Contains(c.Long, "--project-config /dev/stdin") {
+			t.Errorf("%s help does not document --project-config /dev/stdin", c.Name())
+		}
+	}
+}
+
+// An unmatched command with a blocked env passes both the env hint and the prompt hint. The
+// pointer must still print once per output, shell mode included.
+func TestCheckRulesPointerPrintsOnce(t *testing.T) {
+	root := t.TempDir()
+
+	out, _ := runCheck(t, root, "version: 1\n", "--env", "LD_PRELOAD=x", "--", "git", "status")
+	if n := strings.Count(out, "help rules"); n != 1 {
+		t.Errorf("pointer appears %d times, want 1: %q", n, out)
+	}
+
+	out, _ = runCheck(t, root, "version: 1\n", "--shell", "--", "git status && git log")
+	if n := strings.Count(out, "help rules"); n != 1 {
+		t.Errorf("shell mode pointer appears %d times, want 1: %q", n, out)
 	}
 }

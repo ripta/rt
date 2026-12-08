@@ -225,16 +225,16 @@ func TestDiagnoseLayerWarningsExcludeMergedFindings(t *testing.T) {
 		t.Errorf("project warning kinds = %v, want only the dangling flag", kinds)
 	}
 
-	merged, ok := MergedWarnings(global, project)
-	if !ok {
-		t.Fatal("MergedWarnings ok = false, want true")
+	merged := DiagnoseMerged(global, project)
+	if merged.Skipped {
+		t.Fatal("DiagnoseMerged skipped, want a pass")
 	}
-	if kinds := sortedKinds(merged); !slices.Equal(kinds, []WarningKind{WarnCoveredByAllow}) {
+	if kinds := sortedKinds(merged.Warnings); !slices.Equal(kinds, []WarningKind{WarnCoveredByAllow}) {
 		t.Errorf("merged warning kinds = %v, want only the covering prefix", kinds)
 	}
 }
 
-func TestMergedWarningsSkippedWhenALayerFailsToParse(t *testing.T) {
+func TestDiagnoseMergedSkippedWhenALayerFailsToParse(t *testing.T) {
 	t.Parallel()
 
 	global, project, err := Diagnose(LoadOptions{
@@ -245,8 +245,8 @@ func TestMergedWarningsSkippedWhenALayerFailsToParse(t *testing.T) {
 		t.Fatalf("Diagnose() error: %v", err)
 	}
 
-	if _, ok := MergedWarnings(global, project); ok {
-		t.Error("MergedWarnings ok = true, want false when a layer failed to parse")
+	if !DiagnoseMerged(global, project).Skipped {
+		t.Error("DiagnoseMerged ran, want it skipped when a layer failed to parse")
 	}
 }
 
@@ -261,9 +261,10 @@ func TestCoveringPrefixWarningSaysWhenThePrefixDecides(t *testing.T) {
 		t.Fatalf("Diagnose() error: %v", err)
 	}
 
-	merged, ok := MergedWarnings(LayerDiagnosis{}, project)
-	if !ok || len(merged) != 1 {
-		t.Fatalf("merged warnings = %+v (ok %v), want one", merged, ok)
+	got := DiagnoseMerged(LayerDiagnosis{}, project)
+	merged := got.Warnings
+	if got.Skipped || len(merged) != 1 {
+		t.Fatalf("merged warnings = %+v (skipped %v), want one", merged, got.Skipped)
 	}
 
 	for _, want := range []string{"decides only when the inner command has no rule of its own", "outranks the prefix"} {

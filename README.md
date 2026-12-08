@@ -398,11 +398,12 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers seventeen tools:
+The server registers eighteen tools:
 
 | Tool | Purpose |
 |------|---------|
-| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, and build info. |
+| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, build info, rule warnings, and the rules files with their state. |
+| `cg_check` | Check what `cg_run` decides for commands without running them: the live verdict, and the verdict a restarted server would give, for the files on disk or for candidate rules text. |
 | `cg_run` | Run a command with capture; returns metadata and head/tail excerpts. |
 | `cg_run_many` | Run a flat pool of commands with a parallelism knob and a fail policy; returns a pool ID and a per-run summary. |
 | `cg_list` | List recent runs, most-recent-first. |
@@ -636,12 +637,18 @@ started before the pool did, so a pool's own members never feed its estimate. An
 agent that timed out can size its next `cg_wait` from `elapsed_ms` and
 `history`.
 
+<!-- cg-rules:begin -->
+This is the reference for the approval rules that `cg mcp` applies to `cg_run`.
+
 `cg_run` checks each command against an approval matcher before running it. The
 default mode prompts for unmatched commands when the client supports elicitation,
 and otherwise fails closed; `cg mcp --blindly-allow` skips the gate. Sandboxes still apply, as under
 `mode: allow-all`.
 Rules live in `~/.config/cg/approve.yaml` (global) and `.cg.yaml` /
-`.cg/approve.yaml` / `.claude/cg.yaml` (project), merged at startup:
+`.cg/approve.yaml` / `.claude/cg.yaml` (project), merged at startup. Only the first project file
+that exists loads, and the others are ignored. `cg lint` warns when more than one exists. The
+`rule_files` field of `cg_info` lists each file, its layer, and whether it is `loaded`, `absent`,
+or `shadowed`. Edit the `loaded` file. An edit to a `shadowed` file never applies:
 
 ```yaml
 version: 1
@@ -908,6 +915,39 @@ wrapper rule dead. `cg lint`, `cg check`, and the `rule_warnings` field of
 `cg_info` report both. Warnings are a separate severity: a lint run with only
 warnings still exits 0.
 
+`cg lint` checks each file on its own first, then the merged rules. When one file cannot be
+read, as in a shell that may not read `~/.config`, it reports that file as unreadable and
+exits 1. It still checks the other file alone: its schema, its sandbox definitions and profiles,
+its single-rule warnings, and its `tests:`. A rule that names a sandbox the readable file does not define is
+listed as unchecked, since the unreadable file may define it. In JSON output the read error is
+the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
+with `merged.unchecked`. Each layer's tests are in its `tests` field.
+
+The `cg_check` tool reports what `cg_run` decides for a list of commands, without running them.
+Each command gets two verdicts. The live verdict is what `cg_run` decides now, from the rules the
+server loaded at start plus any rule remembered since. The restart verdict is what a freshly started
+server would decide, from the rules files on disk. When the two differ, the response says the
+restart verdict applies only after the server restarts or the client reconnects. Pass `candidate`
+with the text of a project file you have not saved to see its restart verdict. The candidate stands
+in for the project file and nothing else, so the global file and the built-in denies still apply.
+A candidate or a file that would not load returns its problems, as `cg lint` prints them, and no
+restart verdict. The restart verdict compiles sandbox profiles as a fresh server does. It reads a
+project file that resolves outside the project tree too, but counts its problems and does not quote
+them. A rules file or profile that is not a regular file, a file over its size bound, more than 32
+sandbox definitions, or a call that ended makes the restart side come back as `not_evaluated`, with
+the path and the reason. It then says nothing about whether a restart would start, and `cg lint` in
+a shell checks the files. The tool never writes a file and never prompts. Its `tests` field reports
+the `tests:` section of the project file it evaluates, and never the global file's. See "Tests" below.
+A list of problems stops at 50 and counts the rest. Inside a verdict, every list stops at 10 items
+and `not_shown` counts what it left out. The deciding rule always stays, though its text is cut. A
+rule's pattern and name in a verdict are cut at 200 bytes. A rule's message, a refusal, and an issue
+are cut at 500. Any other string in the response is cut at 1,024 bytes, and a cut is marked with `…`.
+The two verdicts are compared whole, before any cut. A response over 6 MiB, which the worst case the
+tests build comes within about 20% of, is replaced by a short `too_large` message that tells you to
+check fewer commands or run `cg lint` in a shell. A file or candidate whose YAML aliases
+add more than 4 MiB of text is not expanded, so `cg_check` reports its restart side as `not_evaluated`. The
+server's own load and `cg lint` read such a file as usual.
+
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.
 
@@ -1001,13 +1041,14 @@ allow:
   nothing until cg restarts. The load also compiles it by running it on `/usr/bin/true`, and a
   profile that is missing or does not compile fails the load. A profile that imports another file
   reads that file at each run. A run whose import broke is refused with the compile error.
-- A version 2 file rejects unknown keys, so a typo such as `sanbox:` fails the load. An older cg
-  rejects a version 2 file outright.
+- A version 2 file rejects unknown keys, so a typo such as `sanbox:` fails the load. The one
+  exception is `tests`, a reserved key. An older cg rejects a version 2 file outright.
 - A sandboxed command execs the path `PATH` found, so a multiplexer shim or a virtualenv
   interpreter keeps working. Its argv[0] is that absolute path. The run record shows the typed
   command and the sandbox name.
 - `cg check` names the sandbox a command would run under, including under `mode: allow-all`.
-  `cg lint` runs the same load checks.
+  `cg lint` runs the same load checks. With one rules file unreadable, it runs them on the other
+  file alone.
 - Under `mode: allow-all` and `--blindly-allow`, a command whose deciding rule names a sandbox
   still runs under it. Every other command runs unsandboxed.
 - A sandboxed command is refused when the sandbox has no block for the platform, or when the load
@@ -1025,6 +1066,73 @@ allow:
   run with the probe's message.
 - `cg check` runs the probe in its own shell, so it labels the result as that shell's state. The
   server probes its own process at start, and the two can differ.
+
+### Tests
+
+A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected
+to give each. It guards an edit: a later change that widens or narrows a rule makes a test fail.
+`version: 1` and `version: 2` files both take it. Nothing writes the section but you.
+
+`tests` is a reserved top-level key. The server accepts any value under it and validates none at
+load. A `version: 1` file ignores unknown top-level keys, so a cg that predates the section still
+loads such a file and enforces its rules.
+
+```yaml
+tests:
+  - command: [go, test, ./...]
+    expect: run
+    sandbox: go
+  - shell: git status && git diff
+    expect: run
+  - command: [git, push]
+    expect: refuse
+  - command: [./scripts/release]
+    cwd: tools
+    env: {CI: "1"}
+    expect: prompt
+```
+
+- An entry has `command`, an argv list, or `shell`, a string that is parsed as Bash. It has `expect`,
+  one of `run`, `refuse`, or `prompt`. It may also have `cwd`, `env`, and `sandbox`.
+- `cwd` is the working directory the command resolves against. An omitted one is the project root,
+  and a relative one joins the project root, so a test gives the same answer from any directory. A
+  leading `~` expands. `env` is checked for dangerous variables, as `cg check --env` does.
+- A test is judged on its own file plus the built-in denies, under that file's own `mode`. The other
+  file never decides it, so a committed test passes for a teammate and in CI. The decision is the
+  one `cg_run` makes. A refusal because a sandbox cannot be applied never counts as `expect: refuse`.
+- When the merged rules on this machine decide differently, the test still passes or fails on its own
+  file. Its result carries a note that names the cause, such as the global file's mode or a rule in
+  the global file.
+- A test that names no `sandbox` fails when the command runs under one. Name the sandbox the rule
+  selects. A test that names a different sandbox fails too.
+  A `sandbox` on a test that expects `refuse` or `prompt` is ignored.
+- A test is skipped, with the reason, when a sandbox with the matching name cannot be settled here.
+  That is a sandbox defined only in the other file, a platform with no block for it, cg running
+  inside another sandbox, a profile whose probe did not say it applies, an executable that did not
+  resolve, or a profile that `cg_check` did not check because the rules would not load. A skipped
+  test never changes the exit code.
+- A `shell` test judges every command the string runs and compares only the aggregate: any refusal
+  refuses, else any prompt prompts, else it runs. A string of one command is judged as a `command`.
+  A string over 4,096 bytes is an error and is never parsed. A `sandbox` on a string that runs more
+  than one command is an error. When the aggregate is `run`
+  and a command's sandbox cannot be applied here, the test is skipped and names that command. A
+  string of several commands never compares sandbox names, so it cannot catch a rule that gains or
+  loses a sandbox. Write a `command` test with `sandbox` for that.
+- A command resolves through the host's `PATH`, as the gate does. Use an absolute first token when
+  a test needs one resolution.
+- `cg lint` runs the tests of each readable file on its own, and exits 1 when a verdict does not
+  match or an entry is malformed. It names the test, the expected verdict, and the actual one. With
+  `-o json`, each layer has a `tests` field with its counts, its problems, and a result for each
+  entry.
+- `cg_check` reports the tests of the project file or candidate it evaluates. It judges at most 100
+  entries per call, and skips a `shell` string that runs more than 20 commands. It cuts each text
+  field it echoes back at 200 bytes, marked with `…`, and keeps the `line`.
+  It reads no profile
+  beyond what the restart verdict already checked. When the restart side is `not_evaluated`, no test
+  is judged. A project file outside the project tree has its tests counted and not judged.
+- `cg mcp` never runs the tests and never validates the section. A failing or malformed test does not
+  stop the server or change a rule. Remember keeps the section when it writes the project file.
+<!-- cg-rules:end -->
 
 
 `enc`

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/spf13/cobra"
 )
 
 // runCgCommand executes the cg cobra command with the given args and returns
@@ -41,5 +43,30 @@ func TestBareCgDashDashErrors(t *testing.T) {
 	}
 	if exitErr.Code != 2 {
 		t.Errorf("exit code = %d, want 2", exitErr.Code)
+	}
+}
+
+// A multicall binary mounts cg under its own root, and cobra adds its help command only to that
+// root. `rt cg help run` must print the topic instead of failing as an unknown command.
+func TestHelpUnderMulticallMount(t *testing.T) {
+	root := &cobra.Command{Use: "rt", SilenceErrors: true, SilenceUsage: true}
+	root.AddCommand(NewCommand())
+
+	var out bytes.Buffer
+	root.SetOut(&out)
+	root.SetErr(&out)
+	root.SetArgs([]string{"cg", "help", "run"})
+
+	if err := root.Execute(); err != nil {
+		t.Fatalf("rt cg help run: %v; output %q", err, out.String())
+	}
+	if !strings.Contains(out.String(), "Usage:") {
+		t.Errorf("output lacks run's usage: %.200q", out.String())
+	}
+
+	out.Reset()
+	root.SetArgs([]string{"cg", "help", "nonesuch"})
+	if err := root.Execute(); err == nil {
+		t.Error("rt cg help nonesuch succeeded, want an error")
 	}
 }

@@ -16,7 +16,14 @@ import (
 func runLint(t *testing.T, root, projectYAML string, args ...string) (stdout string, err error) {
 	t.Helper()
 
-	t.Setenv("HOME", t.TempDir())
+	return runLintAt(t, t.TempDir(), root, projectYAML, args...)
+}
+
+// runLintAt is runLint with a chosen home directory, for tests that place a global file.
+func runLintAt(t *testing.T, home, root, projectYAML string, args ...string) (stdout string, err error) {
+	t.Helper()
+
+	t.Setenv("HOME", home)
 	if projectYAML != "" {
 		if writeErr := os.WriteFile(filepath.Join(root, ".cg.yaml"), []byte(projectYAML), 0o644); writeErr != nil {
 			t.Fatalf("write .cg.yaml: %v", writeErr)
@@ -148,5 +155,35 @@ func TestLintProjectConfigFlag(t *testing.T) {
 	}
 	if !strings.Contains(buf.String(), "alt.yaml") {
 		t.Errorf("stdout = %q, want it to name alt.yaml", buf.String())
+	}
+}
+
+func TestLintPointsAtRulesHelpOnIssuesOnly(t *testing.T) {
+	root := t.TempDir()
+
+	out, err := runLint(t, root, "version: 1\ndeny:\n  - message: no kind here\n  - exact: [git]\n    prefix: [git]\n")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1", exitCode(t, err))
+	}
+	if n := strings.Count(out, "help rules"); n != 1 {
+		t.Errorf("pointer appears %d times, want once, after the issues: %q", n, out)
+	}
+
+	out, _ = runLint(t, t.TempDir(), "version: 1\nallow:\n  - prefix: [git, status]\n")
+	if strings.Contains(out, "help rules") {
+		t.Errorf("clean lint carries a pointer: %q", out)
+	}
+}
+
+// A problem in a rule says which line it is on, so a long file can be fixed without a search.
+func TestLintIssuesNameTheirLine(t *testing.T) {
+	root := t.TempDir()
+
+	out, err := runLint(t, root, "version: 1\nallow:\n  - prefix: [ls]\n    message: nope\n")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1; err = %v", exitCode(t, err), err)
+	}
+	if !strings.Contains(out, "- line 3: message is not valid on an allow rule") {
+		t.Errorf("stdout = %q, want the issue to name line 3", out)
 	}
 }
