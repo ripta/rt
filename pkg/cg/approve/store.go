@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 
 	"github.com/ripta/rt/pkg/cg/model"
 )
@@ -101,104 +102,202 @@ func ProjectPath(root, rel string) string {
 	return filepath.Join(root, rel)
 }
 
-// resolveProjectPath picks the effective project rules file from rels, each
-// relative to root, in preference order: the first path that exists wins. A
-// path is skipped only when it is genuinely absent, so an unreadable file is
-// still chosen and surfaces its error at load. When none exist, the first listed
-// path is the write target so a remembered rule lands at the operator's
-// preferred location. An empty list resolves to DefaultProjectFiles.
+// RuleFileState says what became of one rules file candidate at load.
+type RuleFileState string
+
+const (
+	// RuleFileLoaded marks the file whose rules the layer holds.
+	RuleFileLoaded RuleFileState = "loaded"
+	// RuleFileAbsent marks a candidate that did not exist.
+	RuleFileAbsent RuleFileState = "absent"
+	// RuleFileShadowed marks a project candidate that exists but is ignored, because an earlier
+	// candidate loaded.
+	RuleFileShadowed RuleFileState = "shadowed"
+)
+
+// The layer labels, wherever a layer is reported. They are the labels the explain output prints
+// for a rule's layer, and ruleLayer.String reads them from here.
+const (
+	GlobalLayerLabel  = "global"
+	ProjectLayerLabel = "project"
+	builtinLayerLabel = "builtin"
+)
+
+// RuleFile is one rules file candidate and what became of it. Layer is a layer label.
+type RuleFile struct {
+	Layer string        `json:"layer"`
+	Path  string        `json:"path"`
+	State RuleFileState `json:"state"`
+}
+
+// resolution is where a load finds each layer. Load and Diagnose share it, so the server, `cg lint`,
+// and `cg check` resolve the project file alike.
+type resolution struct {
+	env         *tildeEnv
+	globalPath  string
+	projectRoot string
+	projectPath string
+
+	// projectFiles lists every project candidate in preference order, with the state it had when
+	// resolved.
+	projectFiles []RuleFile
+}
+
+// resolveLayers locates the global file, the project root, and the project file.
+//
+// The first project candidate that exists wins, and later ones that exist are shadowed. A path is
+// skipped only when it is genuinely absent, so an unreadable file is still chosen and surfaces its
+// error at load. When none exist, the first listed path is the write target, so a remembered rule
+// lands at the operator's preferred location. An empty list resolves to DefaultProjectFiles.
 //
 // A value that starts with ~ is expanded, and one that is absolute after expansion names that
 // exact file. Every value is expanded first, so an unresolvable one fails even when an earlier
-// candidate exists.
-func resolveProjectPath(root string, rels []string, env *tildeEnv) (string, error) {
+// candidate exists. Values that name the same file count once.
+func resolveLayers(opts LoadOptions) (*resolution, error) {
+	env := newTildeEnv(opts.Home, opts.LookupUser)
+	res := &resolution{env: env, globalPath: opts.GlobalPath, projectRoot: opts.ProjectRoot}
+
+	if res.globalPath == "" {
+		p, err := env.globalPath()
+		if err != nil {
+			return nil, err
+		}
+		res.globalPath = p
+	}
+
+	if res.projectRoot == "" {
+		root, err := DefaultProjectRoot()
+		if err != nil {
+			return nil, err
+		}
+		res.projectRoot = root
+	}
+
+	rels := opts.ProjectFiles
 	if len(rels) == 0 {
 		rels = DefaultProjectFiles()
 	}
 
-	paths := make([]string, len(rels))
-	for i, rel := range rels {
-		p, err := env.projectFile(root, rel)
+	var paths []string
+	for _, rel := range rels {
+		p, err := env.projectFile(res.projectRoot, rel)
 		if err != nil {
-			return "", err
+			return nil, err
 		}
-		paths[i] = p
+
+		if !slices.Contains(paths, p) {
+			paths = append(paths, p)
+		}
 	}
+
+	res.projectPath = paths[0]
+	chosen := false
 
 	for _, p := range paths {
+		file := RuleFile{Layer: ProjectLayerLabel, Path: p, State: RuleFileAbsent}
+
 		if _, err := os.Stat(p); err == nil || !os.IsNotExist(err) {
-			return p, nil
+			file.State = RuleFileShadowed
+
+			if !chosen {
+				chosen = true
+				file.State = RuleFileLoaded
+				res.projectPath = p
+			}
 		}
+
+		res.projectFiles = append(res.projectFiles, file)
 	}
 
-	return paths[0], nil
+	return res, nil
 }
 
 // Load reads the global and project layers, merges them into a frozen ruleset,
 // and returns the store. A missing layer file is not an error; it is treated as
 // an empty layer. A present file that fails to parse or validate fails the load.
 func Load(opts LoadOptions) (*Store, error) {
-	env := newTildeEnv(opts.Home, opts.LookupUser)
-
-	globalPath := opts.GlobalPath
-	if globalPath == "" {
-		p, err := env.globalPath()
-		if err != nil {
-			return nil, err
-		}
-		globalPath = p
-	}
-
-	projectRoot := opts.ProjectRoot
-	if projectRoot == "" {
-		root, err := DefaultProjectRoot()
-		if err != nil {
-			return nil, err
-		}
-		projectRoot = root
-	}
-
-	projectPath, err := resolveProjectPath(projectRoot, opts.ProjectFiles, env)
+	res, err := resolveLayers(opts)
 	if err != nil {
 		return nil, err
 	}
 
-	global, err := loadLayer(globalPath, env, layerGlobal)
+	global, err := loadLayer(res.globalPath, res.env, layerGlobal)
 	if err != nil {
 		return nil, err
 	}
 
-	project, err := loadLayer(projectPath, env, layerProject)
+	project, err := loadLayer(res.projectPath, res.env, layerProject)
 	if err != nil {
 		return nil, err
 	}
 
-	rules, err := buildRuleset(global, project, projectRoot, env, newSandboxBackend(opts))
+	rules, _, err := buildRuleset(global, project, res.projectRoot, res.env, newSandboxBackend(opts), false)
 	if err != nil {
 		return nil, err
 	}
 
-	s := &Store{Global: global, Project: project, projectRoot: projectRoot, tilde: env}
+	s := &Store{Global: global, Project: project, projectRoot: res.projectRoot, tilde: res.env, projectFiles: res.projectFiles}
 	s.rules.Store(rules)
 
 	return s, nil
 }
 
+// RuleFiles lists the rules files the server holds: the global file, then each project candidate in
+// preference order. It reads no disk. A file that appeared or changed since load keeps the state it
+// had at load, except that a project file a remember created reads as loaded.
+func (s *Store) RuleFiles() []RuleFile {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	state := func(present bool) RuleFileState {
+		if present {
+			return RuleFileLoaded
+		}
+
+		return RuleFileAbsent
+	}
+
+	out := []RuleFile{{Layer: GlobalLayerLabel, Path: s.Global.Path, State: state(s.Global.Present)}}
+
+	for _, file := range s.projectFiles {
+		if file.Path == s.Project.Path {
+			file.State = state(s.Project.Present)
+		}
+
+		out = append(out, file)
+	}
+
+	return out
+}
+
 // LayerDiagnosis is one layer's lint result: whether the file is present, and
-// its parse/validation error, nil when the layer is clean or absent. Warnings holds
-// the findings about single rules in the layer, and is empty when the layer failed
-// to parse.
+// its parse/validation error, nil when the layer is clean or absent. ReadErr holds the error of a
+// file that exists but could not be read, which is not a finding about the file. Warnings holds
+// the findings about single rules in the layer, and is empty when the layer failed to parse.
+// Files lists every candidate of the project layer, and is empty for the global layer.
 type LayerDiagnosis struct {
 	Path     string
 	Present  bool
 	Err      error
+	ReadErr  error
 	Warnings []Warning
+	Files    []RuleFile
 
 	layer   Layer
 	root    string
 	tilde   *tildeEnv
 	backend sandboxBackend
 }
+
+// LayerReadError is a rules file that exists but could not be read.
+type LayerReadError struct {
+	Path string
+	Err  error
+}
+
+func (e *LayerReadError) Error() string { return fmt.Sprintf("reading %s: %v", e.Path, e.Err) }
+
+func (e *LayerReadError) Unwrap() error { return e.Err }
 
 // Diagnose validates the global and project layers independently for `cg
 // lint`, so a broken layer does not prevent reporting problems in the other.
@@ -207,103 +306,114 @@ type LayerDiagnosis struct {
 // failures Load also surfaces before it can even locate the layer files, such
 // as a home directory or working directory lookup failure.
 func Diagnose(opts LoadOptions) (global, project LayerDiagnosis, err error) {
-	env := newTildeEnv(opts.Home, opts.LookupUser)
-
-	globalPath := opts.GlobalPath
-	if globalPath == "" {
-		p, err := env.globalPath()
-		if err != nil {
-			return LayerDiagnosis{}, LayerDiagnosis{}, err
-		}
-		globalPath = p
-	}
-
-	projectRoot := opts.ProjectRoot
-	if projectRoot == "" {
-		root, err := DefaultProjectRoot()
-		if err != nil {
-			return LayerDiagnosis{}, LayerDiagnosis{}, err
-		}
-		projectRoot = root
-	}
-
-	projectPath, err := resolveProjectPath(projectRoot, opts.ProjectFiles, env)
+	res, err := resolveLayers(opts)
 	if err != nil {
 		return LayerDiagnosis{}, LayerDiagnosis{}, err
 	}
 
-	globalLayer, globalErr := loadLayer(globalPath, env, layerGlobal)
-	projectLayer, projectErr := loadLayer(projectPath, env, layerProject)
+	backend := newSandboxBackend(opts)
 
-	// loadLayer returns a zero-value Layer on a read or parse error, path and
-	// Present included, since Load only needs the error and never reads those
-	// fields in that case. Diagnose needs both regardless: the path resolved
-	// above stands in for the possibly-empty one on the returned Layer, and a
-	// non-nil error implies the file was found, since the only path that
-	// reports it absent, os.IsNotExist, returns a nil error.
-	return LayerDiagnosis{
-			Path:     globalPath,
-			Present:  globalLayer.Present || globalErr != nil,
-			Err:      globalErr,
-			Warnings: documentWarnings(globalLayer.Doc),
-			layer:    globalLayer,
-			root:     projectRoot,
-			tilde:    env,
-			backend:  newSandboxBackend(opts),
-		},
-		LayerDiagnosis{
-			Path:     projectPath,
-			Present:  projectLayer.Present || projectErr != nil,
-			Err:      projectErr,
-			Warnings: documentWarnings(projectLayer.Doc),
-			layer:    projectLayer,
-			root:     projectRoot,
-			tilde:    env,
-			backend:  newSandboxBackend(opts),
-		},
+	return diagnoseLayer(res.globalPath, res, layerGlobal, backend, nil),
+		diagnoseLayer(res.projectPath, res, layerProject, backend, res.projectFiles),
 		nil
 }
 
-// MergedWarnings reports the findings that need both layers at once, such as a prefix
-// allow that covers a wrapper rule in the other layer. It reports ok=false without
-// checking when either layer failed to parse, since the merged ruleset does not exist
-// then. Findings about single rules belong to each layer's own Warnings.
-func MergedWarnings(global, project LayerDiagnosis) (warnings []Warning, ok bool) {
-	if global.Err != nil || project.Err != nil {
-		return nil, false
+// diagnoseLayer loads one layer and keeps its error apart from the file's other findings.
+//
+// loadLayer returns a zero-value Layer on a read or parse error, path and Present included, since
+// Load only needs the error and never reads those fields in that case. The diagnosis needs both
+// regardless: the resolved path stands in for the possibly-empty one on the returned Layer, and a
+// non-nil error implies the file was found, since the only path that reports it absent,
+// os.IsNotExist, returns a nil error.
+func diagnoseLayer(path string, res *resolution, which ruleLayer, backend sandboxBackend, files []RuleFile) LayerDiagnosis {
+	layer, err := loadLayer(path, res.env, which)
+
+	d := LayerDiagnosis{
+		Path:     path,
+		Present:  layer.Present || err != nil,
+		Warnings: documentWarnings(layer.Doc),
+		Files:    files,
+		layer:    layer,
+		root:     res.projectRoot,
+		tilde:    res.env,
+		backend:  backend,
 	}
 
-	rs, err := buildRuleset(global.layer, project.layer, project.root, project.tilde, project.backend)
-	if err != nil {
-		return nil, false
+	var readErr *LayerReadError
+	if errors.As(err, &readErr) {
+		d.ReadErr = err
+	} else {
+		d.Err = err
 	}
 
-	return rs.coverageWarnings(), true
+	if warning, ok := shadowedFileWarning(files); ok {
+		d.Warnings = append(d.Warnings, warning)
+	}
+
+	return d
 }
 
-// MergedIssues reports what only the merge can find: a rule naming a sandbox that neither file
-// defines, a profile that is missing, and a profile that does not compile. It runs the same checks
-// as the server's load, and reports nothing when either layer failed to parse, since the merged
-// ruleset does not exist then.
-func MergedIssues(global, project LayerDiagnosis) error {
+// MergedDiagnosis is what the pass over both layers found.
+//
+// The pass is skipped, with the reason in SkipReason, when it cannot run. When exactly one layer
+// could not be read, the pass runs on the other layer alone and CheckedAlone names it. The pass then
+// builds that file plus the built-in denies under its own mode. A rule naming a sandbox that the
+// readable file does not define may name one the unreadable file defines, so it is in Unchecked and
+// not in Issues.
+type MergedDiagnosis struct {
+	Skipped      bool
+	SkipReason   string
+	CheckedAlone string
+	Issues       error
+	Unchecked    []string
+	Warnings     []Warning
+}
+
+// DiagnoseMerged reports what only the merge can find: a rule naming a sandbox that neither file
+// defines, a profile that is missing, a profile that does not compile, and findings that span both
+// layers, such as a prefix allow that covers a wrapper rule in the other layer. It runs the same
+// checks as the server's load. Findings about single rules belong to each layer's own Warnings.
+func DiagnoseMerged(global, project LayerDiagnosis) MergedDiagnosis {
 	if global.Err != nil || project.Err != nil {
-		return nil
+		return MergedDiagnosis{Skipped: true, SkipReason: "a layer failed to parse"}
 	}
 
-	_, err := buildRuleset(global.layer, project.layer, project.root, project.tilde, project.backend)
+	lone := ""
 
-	return err
+	switch {
+	case global.ReadErr != nil && project.ReadErr != nil:
+		return MergedDiagnosis{Skipped: true, SkipReason: "neither layer could be read"}
+	case global.ReadErr != nil:
+		global.layer = Layer{Path: global.Path}
+		lone = ProjectLayerLabel
+	case project.ReadErr != nil:
+		project.layer = Layer{Path: project.Path}
+		lone = GlobalLayerLabel
+	}
+
+	rs, unchecked, err := buildRuleset(global.layer, project.layer, project.root, project.tilde, project.backend, lone != "")
+	if err != nil {
+		return MergedDiagnosis{CheckedAlone: lone, Issues: err}
+	}
+
+	out := MergedDiagnosis{CheckedAlone: lone, Warnings: rs.coverageWarnings()}
+	for _, err := range unchecked {
+		out.Unchecked = append(out.Unchecked, err.Error())
+	}
+
+	return out
 }
 
 // loadLayer reads and parses one layer file. A missing file yields a layer with
-// Present=false; any other read or parse error is returned with the path.
+// Present=false; a read failure comes back as a LayerReadError, and any other error is a parse or
+// validation error that carries the path.
 func loadLayer(path string, env *tildeEnv, which ruleLayer) (Layer, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return Layer{Path: path, Present: false}, nil
 		}
-		return Layer{}, fmt.Errorf("reading %s: %w", path, err)
+		return Layer{}, &LayerReadError{Path: path, Err: err}
 	}
 
 	node, doc, err := parseDocument(raw, env)
@@ -337,8 +447,15 @@ func loadLayer(path string, env *tildeEnv, which ruleLayer) (Layer, error) {
 // ranking. The list order never changes a decision or the rule a verdict names.
 // Restrict stays a tier below allow, so any allow from either layer carves out of any
 // restrict from either layer.
-func buildRuleset(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend) (*Ruleset, error) {
-	rs := &Ruleset{Mode: ModeEnforce, checkoutAlias: newCheckoutAlias(projectRoot), projectRoot: projectRoot, tilde: env}
+//
+// With lenient set, a rule that names a sandbox no loaded file defines comes back in unchecked
+// instead of failing the build. The caller lenient-builds only when a layer could not be read, so
+// that layer may define the sandbox.
+//
+// No path that serves a verdict or holds a live ruleset may pass true. An undefined sandbox must
+// fail a real load.
+func buildRuleset(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend, lenient bool) (rs *Ruleset, unchecked []error, err error) {
+	rs = &Ruleset{Mode: ModeEnforce, checkoutAlias: newCheckoutAlias(projectRoot), projectRoot: projectRoot, tilde: env}
 
 	if global.Doc != nil && global.Doc.Mode != "" {
 		rs.Mode = global.Doc.Mode
@@ -369,13 +486,13 @@ func buildRuleset(global, project Layer, projectRoot string, env *tildeEnv, back
 		compileMatch(&rs.Restrict[i], projectRoot)
 	}
 
-	sandboxes, err := freezeSandboxes(global, project, projectRoot, env, backend)
+	sandboxes, unchecked, err := freezeSandboxes(global, project, projectRoot, env, backend, lenient)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	rs.Sandboxes = sandboxes
 
-	return rs, nil
+	return rs, unchecked, nil
 }
 
 // appendLayer appends src to dst and marks each appended rule with the layer it came from.

@@ -8,6 +8,7 @@ import (
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ripta/rt/pkg/cg/approve"
 	"github.com/ripta/rt/pkg/cg/model"
 	"github.com/ripta/rt/pkg/version"
 )
@@ -62,21 +63,26 @@ type infoOutput struct {
 	// RuleWarnings lists the warnings for the approval rules the server holds,
 	// including rules a remember added since load.
 	RuleWarnings []string `json:"rule_warnings,omitempty"`
+
+	// RuleFiles lists each rules file the server was started with: the global file, then every
+	// project candidate in the order the server tries them. State is loaded, absent, or shadowed.
+	// It is the state at load, so it never says a file changed since.
+	RuleFiles []approve.RuleFile `json:"rule_files,omitempty"`
 }
 
 func registerInfo(s *mcpsdk.Server, v string, startedAt time.Time, sessionID string, g *gate) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "cg_info",
-		Description: "Return diagnostics about the running cg MCP server: its start time and uptime, version and build info, its working directory (fixed at start; the directory a cg_run inherits when its cwd is empty), its session_id (minted at start and stamped on every run and pool this server spawns, so cg_list/cg_meta can scope to it), its capture_root (where runs are recorded; the cg CLI reads runs from here when TMPDIR is set to its parent), the set values of a curated allowlist of environment variables, and rule_warnings (warnings about the loaded approval rules, such as a wrapper rule that ends on a bare flag or that a prefix allow makes pointless).",
+		Description: "Return diagnostics about the running cg MCP server: its start time and uptime, version and build info, its working directory (fixed at start; the directory a cg_run inherits when its cwd is empty), its session_id (minted at start and stamped on every run and pool this server spawns, so cg_list/cg_meta can scope to it), its capture_root (where runs are recorded; the cg CLI reads runs from here when TMPDIR is set to its parent), the set values of a curated allowlist of environment variables, rule_warnings (warnings about the loaded approval rules, such as a wrapper rule that ends on a bare flag or that a prefix allow makes pointless), and rule_files (each rules file with its path, its layer label of global or project, and its state: loaded, absent, or shadowed. Only the first project file that exists loads, so an edit to a shadowed file never applies).",
 	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ infoInput) (*mcpsdk.CallToolResult, infoOutput, error) {
-		out, err := collectInfo(v, startedAt, sessionID, time.Now(), g.ruleWarnings())
+		out, err := collectInfo(v, startedAt, sessionID, time.Now(), g.ruleWarnings(), g.ruleFiles())
 		return nil, out, err
 	})
 }
 
 // collectInfo assembles the cg_info response. The clock is threaded in as now
 // so tests can assert a deterministic uptime.
-func collectInfo(v string, startedAt time.Time, sessionID string, now time.Time, ruleWarnings []string) (infoOutput, error) {
+func collectInfo(v string, startedAt time.Time, sessionID string, now time.Time, ruleWarnings []string, ruleFiles []approve.RuleFile) (infoOutput, error) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		return infoOutput{}, fmt.Errorf("resolving working directory: %w", err)
@@ -91,6 +97,7 @@ func collectInfo(v string, startedAt time.Time, sessionID string, now time.Time,
 		Env:         allowedEnv(),
 
 		RuleWarnings: ruleWarnings,
+		RuleFiles:    ruleFiles,
 	}, nil
 }
 

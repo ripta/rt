@@ -490,7 +490,7 @@ func TestSandboxLoadArgMax(t *testing.T) {
 	}
 }
 
-func TestMergedIssuesReportsWhatOnlyTheMergeFinds(t *testing.T) {
+func TestDiagnoseMergedReportsWhatOnlyTheMergeFinds(t *testing.T) {
 	t.Parallel()
 
 	f := newSandboxFixture(t)
@@ -501,8 +501,8 @@ func TestMergedIssuesReportsWhatOnlyTheMergeFinds(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if issues := MergedIssues(global, project); issues == nil || !strings.Contains(issues.Error(), "reading profile") {
-		t.Errorf("MergedIssues = %v, want the missing profile the server load would report", issues)
+	if got := DiagnoseMerged(global, project); got.Issues == nil || !strings.Contains(got.Issues.Error(), "reading profile") {
+		t.Errorf("DiagnoseMerged issues = %v, want the missing profile the server load would report", got.Issues)
 	}
 
 	f.write("go.sb", sandboxProfileText)
@@ -511,8 +511,8 @@ func TestMergedIssuesReportsWhatOnlyTheMergeFinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if issues := MergedIssues(global, project); issues != nil {
-		t.Errorf("MergedIssues = %v, want none for a healthy profile", issues)
+	if got := DiagnoseMerged(global, project); got.Issues != nil {
+		t.Errorf("DiagnoseMerged issues = %v, want none for a healthy profile", got.Issues)
 	}
 }
 

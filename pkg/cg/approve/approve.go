@@ -196,6 +196,9 @@ type Store struct {
 	// in the session uses it, never a fresh $HOME.
 	tilde *tildeEnv
 
+	// projectFiles holds every project candidate with its state at load.
+	projectFiles []RuleFile
+
 	mu    sync.Mutex
 	rules atomic.Pointer[Ruleset]
 }

@@ -402,7 +402,7 @@ The server registers seventeen tools:
 
 | Tool | Purpose |
 |------|---------|
-| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, and build info. |
+| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, build info, rule warnings, and the rules files with their state. |
 | `cg_run` | Run a command with capture; returns metadata and head/tail excerpts. |
 | `cg_run_many` | Run a flat pool of commands with a parallelism knob and a fail policy; returns a pool ID and a per-run summary. |
 | `cg_list` | List recent runs, most-recent-first. |
@@ -629,7 +629,10 @@ default mode prompts for unmatched commands when the client supports elicitation
 and otherwise fails closed; `cg mcp --blindly-allow` skips the gate. Sandboxes still apply, as under
 `mode: allow-all`.
 Rules live in `~/.config/cg/approve.yaml` (global) and `.cg.yaml` /
-`.cg/approve.yaml` / `.claude/cg.yaml` (project), merged at startup:
+`.cg/approve.yaml` / `.claude/cg.yaml` (project), merged at startup. Only the first project file
+that exists loads, and the others are ignored. `cg lint` warns when more than one exists. The
+`rule_files` field of `cg_info` lists each file, its layer, and whether it is `loaded`, `absent`,
+or `shadowed`. Edit the `loaded` file. An edit to a `shadowed` file never applies:
 
 ```yaml
 version: 1
@@ -896,6 +899,14 @@ wrapper rule dead. `cg lint`, `cg check`, and the `rule_warnings` field of
 `cg_info` report both. Warnings are a separate severity: a lint run with only
 warnings still exits 0.
 
+`cg lint` checks each file on its own first, then the merged rules. When one file cannot be
+read, as in a shell that may not read `~/.config`, it reports that file as unreadable and
+exits 1. It still checks the other file alone: its schema, its sandbox definitions and profiles,
+and its single-rule warnings. A rule that names a sandbox the readable file does not define is
+listed as unchecked, since the unreadable file may define it. In JSON output the read error is
+the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
+with `merged.unchecked`.
+
 Every prompt pre-fills the whole command, with the path of the executable as the
 first token. For a wrapped command the form pre-fills the inner command.
 
@@ -995,7 +1006,8 @@ allow:
   interpreter keeps working. Its argv[0] is that absolute path. The run record shows the typed
   command and the sandbox name.
 - `cg check` names the sandbox a command would run under, including under `mode: allow-all`.
-  `cg lint` runs the same load checks.
+  `cg lint` runs the same load checks. With one rules file unreadable, it runs them on the other
+  file alone.
 - Under `mode: allow-all` and `--blindly-allow`, a command whose deciding rule names a sandbox
   still runs under it. Every other command runs unsandboxed.
 - A sandboxed command is refused when the sandbox has no block for the platform, or when the load

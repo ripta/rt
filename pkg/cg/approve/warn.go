@@ -24,6 +24,9 @@ const (
 	// WarnInertRule marks an allow rule whose ~user cannot be resolved on this machine. It
 	// matches no command, so a command it was meant to allow prompts.
 	WarnInertRule
+	// WarnShadowedProjectFile marks a project rules file that exists but never loads, because an
+	// earlier candidate does. An edit to it has no effect.
+	WarnShadowedProjectFile
 )
 
 // Warning is one non-fatal finding about a rule or a pair of rules.
@@ -61,6 +64,41 @@ func (s *Store) Warnings() []Warning {
 	}
 
 	return out
+}
+
+// shadowedFileWarning reports the project candidates that exist but are ignored. Only the first
+// candidate that exists loads, so an edit to a shadowed file does nothing, even after a restart.
+func shadowedFileWarning(files []RuleFile) (Warning, bool) {
+	var loaded string
+	var ignored []string
+
+	for _, file := range files {
+		switch file.State {
+		case RuleFileLoaded:
+			loaded = file.Path
+		case RuleFileShadowed:
+			ignored = append(ignored, file.Path)
+		}
+	}
+
+	if len(ignored) == 0 {
+		return Warning{}, false
+	}
+
+	return Warning{
+		Kind: WarnShadowedProjectFile,
+		Message: fmt.Sprintf("more than one project rules file exists. Only the first one found loads: %s loads, and %s ignored",
+			loaded, joinIgnored(ignored)),
+	}, true
+}
+
+// joinIgnored lists paths for a sentence that ends in "ignored".
+func joinIgnored(paths []string) string {
+	if len(paths) == 1 {
+		return paths[0] + " is"
+	}
+
+	return strings.Join(paths, ", ") + " are"
 }
 
 // documentWarnings reports the findings about single rules in one layer. They

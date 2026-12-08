@@ -57,6 +57,16 @@ func (g *gate) ruleWarnings() []string {
 	return approve.WarningMessages(g.store.Warnings())
 }
 
+// ruleFiles lists the rules files the server holds, for cg_info. The state of each is what the
+// server saw at load, so a restart is what makes a later change to a file count.
+func (g *gate) ruleFiles() []approve.RuleFile {
+	if g == nil || g.store == nil {
+		return nil
+	}
+
+	return g.store.RuleFiles()
+}
+
 // pending returns the store of calls waiting on the user, creating it on first use so a gate
 // built as a literal still works.
 func (g *gate) pending() *pendingStore {

@@ -16,7 +16,14 @@ import (
 func runLint(t *testing.T, root, projectYAML string, args ...string) (stdout string, err error) {
 	t.Helper()
 
-	t.Setenv("HOME", t.TempDir())
+	return runLintAt(t, t.TempDir(), root, projectYAML, args...)
+}
+
+// runLintAt is runLint with a chosen home directory, for tests that place a global file.
+func runLintAt(t *testing.T, home, root, projectYAML string, args ...string) (stdout string, err error) {
+	t.Helper()
+
+	t.Setenv("HOME", home)
 	if projectYAML != "" {
 		if writeErr := os.WriteFile(filepath.Join(root, ".cg.yaml"), []byte(projectYAML), 0o644); writeErr != nil {
 			t.Fatalf("write .cg.yaml: %v", writeErr)

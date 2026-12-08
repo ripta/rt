@@ -339,12 +339,18 @@ type sandboxSource struct {
 // freezeSandboxes merges the two layers' definitions, project winning, and freezes the winners. It
 // checks that every rule's sandbox is defined in one of the files. Only a winning definition is read
 // or probed.
-func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend) (map[string]*Sandbox, error) {
+//
+// With lenient set, an undefined name is returned in unchecked and does not fail the freeze. The
+// name may be defined in a file that could not be read.
+func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, backend sandboxBackend, lenient bool) (frozen map[string]*Sandbox, unchecked []error, err error) {
 	sources := sandboxSources(global, project)
 
 	errs := undefinedSandboxes(sources, project, global)
+	if lenient {
+		unchecked, errs = unverifiableSandboxes(errs), nil
+	}
 
-	frozen := make(map[string]*Sandbox, len(sources))
+	frozen = make(map[string]*Sandbox, len(sources))
 
 	for _, name := range sortedKeys(sources) {
 		sb, err := freezeSandbox(name, sources[name], projectRoot, env, backend)
@@ -357,10 +363,10 @@ func freezeSandboxes(global, project Layer, projectRoot string, env *tildeEnv, b
 	}
 
 	if len(errs) > 0 {
-		return nil, errors.Join(errs...)
+		return nil, nil, errors.Join(errs...)
 	}
 
-	return frozen, nil
+	return frozen, unchecked, nil
 }
 
 // undefinedSandboxes reports each allow rule, in either layer, that names a sandbox no definition in
@@ -376,13 +382,41 @@ func undefinedSandboxes(sources map[string]sandboxSource, layers ...Layer) []err
 		for i := range layer.Doc.Allow {
 			rule := &layer.Doc.Allow[i]
 			if _, ok := sources[rule.Sandbox]; rule.Sandbox != "" && !ok {
-				errs = append(errs, fmt.Errorf("%s: %s names sandbox %q, which neither the project nor the global rules file defines",
-					layer.Path, describeRule(rule), rule.Sandbox))
+				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: describeRule(rule), name: rule.Sandbox})
 			}
 		}
 	}
 
 	return errs
+}
+
+// undefinedSandboxError is a rule that names a sandbox no loaded file defines.
+type undefinedSandboxError struct {
+	file, rule, name string
+}
+
+func (e *undefinedSandboxError) Error() string {
+	return fmt.Sprintf("%s: %s names sandbox %q, which neither the project nor the global rules file defines", e.file, e.rule, e.name)
+}
+
+// unverifiable rewords the finding for a build that could not read one of the files.
+func (e *undefinedSandboxError) unverifiable() error {
+	return fmt.Errorf("%s: %s names sandbox %q, which this file does not define. The other rules file could not be read, so it is not checked",
+		e.file, e.rule, e.name)
+}
+
+// unverifiableSandboxes rewords each undefined-sandbox error as an unchecked one.
+func unverifiableSandboxes(errs []error) []error {
+	out := make([]error, 0, len(errs))
+
+	for _, err := range errs {
+		var undefined *undefinedSandboxError
+		if errors.As(err, &undefined) {
+			out = append(out, undefined.unverifiable())
+		}
+	}
+
+	return out
 }
 
 // sandboxSources merges the layers' definitions, project winning.

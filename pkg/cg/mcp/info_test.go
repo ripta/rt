@@ -5,18 +5,21 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ripta/rt/pkg/cg/approve"
 )
 
 func TestCollectInfoUptimeAndBuild(t *testing.T) {
 	started := time.Date(2026, 6, 16, 12, 0, 0, 0, time.UTC)
 	now := started.Add(1500 * time.Millisecond)
 
-	out, err := collectInfo("v1.2.3", started, "SESS", now, nil)
+	out, err := collectInfo("v1.2.3", started, "SESS", now, nil, nil)
 	if err != nil {
 		t.Fatalf("collectInfo: %v", err)
 	}
@@ -41,7 +44,7 @@ func TestCollectInfoCaptureRoot(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("TMPDIR", tmp)
 
-	out, err := collectInfo("v1.2.3", time.Now(), "SESS", time.Now(), nil)
+	out, err := collectInfo("v1.2.3", time.Now(), "SESS", time.Now(), nil, nil)
 	if err != nil {
 		t.Fatalf("collectInfo: %v", err)
 	}
@@ -207,5 +210,82 @@ func TestInfoReportsRuleWarnings(t *testing.T) {
 func TestInfoWithoutAStoreReportsNoWarnings(t *testing.T) {
 	if got := (&gate{blindlyAllow: true}).ruleWarnings(); got != nil {
 		t.Errorf("ruleWarnings = %v, want nil", got)
+	}
+}
+
+func callInfo(t *testing.T, g *gate) infoOutput {
+	t.Helper()
+
+	ctx := context.Background()
+	server := newServer("test", time.Now(), "SESS", g, nil)
+
+	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	res, err := cs.CallTool(ctx, &mcpsdk.CallToolParams{Name: "cg_info"})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshaling structured content: %v", err)
+	}
+
+	var out infoOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("unmarshaling info: %v", err)
+	}
+
+	return out
+}
+
+func TestInfoListsEachRulesFileWithItsState(t *testing.T) {
+	root := t.TempDir()
+	for _, rel := range []string{".cg.yaml", ".claude/cg.yaml"} {
+		path := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("version: 1\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	out := callInfo(t, newTestGateAt(t, root, "", false))
+
+	want := []approve.RuleFile{
+		{Layer: approve.GlobalLayerLabel, Path: filepath.Join(root, "no-global.yaml"), State: approve.RuleFileAbsent},
+		{Layer: approve.ProjectLayerLabel, Path: filepath.Join(root, ".cg.yaml"), State: approve.RuleFileLoaded},
+		{Layer: approve.ProjectLayerLabel, Path: filepath.Join(root, ".cg/approve.yaml"), State: approve.RuleFileAbsent},
+		{Layer: approve.ProjectLayerLabel, Path: filepath.Join(root, ".claude/cg.yaml"), State: approve.RuleFileShadowed},
+	}
+	if !slices.Equal(out.RuleFiles, want) {
+		t.Errorf("RuleFiles = %+v, want %+v", out.RuleFiles, want)
+	}
+}
+
+func TestInfoRuleFileLabelsMatchLint(t *testing.T) {
+	out := callInfo(t, newTestGate(t, "", false))
+
+	if len(out.RuleFiles) == 0 || out.RuleFiles[0].Layer != "global" || out.RuleFiles[1].Layer != "project" {
+		t.Errorf("RuleFiles = %+v, want the global and project labels cg lint prints", out.RuleFiles)
+	}
+}
+
+func TestInfoWithoutAStoreListsNoRuleFiles(t *testing.T) {
+	if got := (&gate{blindlyAllow: true}).ruleFiles(); got != nil {
+		t.Errorf("ruleFiles = %v, want nil", got)
 	}
 }
