@@ -896,7 +896,7 @@ func TestSandboxIdentityKeepsBothRules(t *testing.T) {
 
 	root := rootMapping(newEmptyProjectDoc())
 	seq := ensureSeq(root, "allow")
-	seq.Content = append(seq.Content, buildRuleEntry(plain, false), buildRuleEntry(sandboxed, false))
+	seq.Content = append(seq.Content, buildRuleEntry(plain, SectionAllow), buildRuleEntry(sandboxed, SectionAllow))
 	canonicalizeRuleSeqs(root)
 
 	if len(seq.Content) != 2 {

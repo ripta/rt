@@ -1196,6 +1196,12 @@ func TestRememberFailureProjectChanged(t *testing.T) {
 		t.Errorf("rememberFailure = %q, want %q", got, want)
 	}
 
+	got = rememberFailure("/p/.cg.yaml", retryable, fmt.Errorf("appending: %w", approve.ErrLockTimeout))
+	want = "skipping remember: /p/.cg.yaml is locked by another cg process that is still writing it; " + pendingAdvice
+	if got != want {
+		t.Errorf("rememberFailure(lock timeout) = %q, want %q", got, want)
+	}
+
 	if got := rememberFailure("/p", retryable, errors.New("boom")); got != "remember write failed: boom" {
 		t.Errorf("rememberFailure = %q", got)
 	}

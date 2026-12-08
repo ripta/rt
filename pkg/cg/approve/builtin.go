@@ -84,6 +84,10 @@ func matchesListed(entry []string, form matchForm) bool {
 	return true
 }
 
+// BuiltinDenyRules returns a copy of the built-in deny set, for a lister to label. The rules are
+// compiled in, so a write cannot change them.
+func BuiltinDenyRules() []Rule { return builtinDenyRules() }
+
 // builtinDenyRules returns the conservative default-deny set that always closes
 // the merged deny list. It covers shells and inline-code interpreter forms,
 // whose program token alone (sh, bash) or program-plus-eval-flag (python -c)
@@ -114,7 +118,7 @@ func builtinDenyRules() []Rule {
 
 	rules := make([]Rule, len(tokens))
 	for i, t := range tokens {
-		rules[i] = Rule{Prefix: t, kind: KindPrefix}
+		rules[i] = Rule{Prefix: t, kind: KindPrefix, layer: layerBuiltin}
 		compileMatch(&rules[i], "")
 	}
 

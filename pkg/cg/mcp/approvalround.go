@@ -640,6 +640,10 @@ func rememberFailure(path string, rule rememberRule, err error) string {
 		return skippedRemember(path, []rememberRule{rule}, "changed on disk since the approval was requested")
 	}
 
+	if errors.Is(err, approve.ErrLockTimeout) {
+		return skippedRemember(path, []rememberRule{rule}, "is locked by another cg process that is still writing it")
+	}
+
 	return fmt.Sprintf("remember write failed: %v", err)
 }
 
