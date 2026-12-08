@@ -59,7 +59,7 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 	if err != nil {
 		return fmt.Errorf("loading approval rules: %w", err)
 	}
-	g := &gate{store: store, blindlyAllow: opts.blindlyAllow}
+	g := &gate{store: store, blindlyAllow: opts.blindlyAllow, invocation: model.CommandInvocation(cmd)}
 
 	sessionID, err := model.GenerateSessionID()
 	if err != nil {
@@ -75,13 +75,23 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 	return s.Run(cmd.Context(), &mcpsdk.StdioTransport{})
 }
 
-// serverInstructions steers clients away from polling long runs. Claude Code moves an MCP call that
+// serverInstructions is the instructions text for a server run as invocation.
+func serverInstructions(invocation string) string {
+	return baseServerInstructions + "\n\n" + rulesInstructions(invocation)
+}
+
+// rulesInstructions points an agent that must edit cg's approval rules at the reference.
+func rulesInstructions(invocation string) string {
+	return "To add or change cg approval rules, run `" + model.RulesHelpCommand(invocation) + "` in a shell for the rules reference. Rule edits apply only after the server restarts."
+}
+
+// baseServerInstructions steers clients away from polling long runs. Claude Code moves an MCP call that
 // outlives its auto-background threshold into a background task and notifies the model when it
 // completes, so one blocking call costs a single turn where a cg_wait loop costs one per timeout.
 //
 // A blocking call stays alive past the client's idle timeout because cg mcp sends progress
 // notifications while it waits.
-const serverInstructions = `For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
+const baseServerInstructions = `For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
 
 Do not guess the expected duration. Call cg_stats with the command to see how long earlier runs took, or set wait_timeout_auto so cg sizes the wait from that history. An explicit wait_timeout_ms wins over wait_timeout_auto. The response reports the value used as wait_timeout_ms_used.
 
@@ -106,7 +116,7 @@ type runOrigin struct {
 // fixed for the process's lifetime. supervisor is the cg executable recorded at start, checked
 // before every spawn.
 func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity) *mcpsdk.Server {
-	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "cg", Version: v}, &mcpsdk.ServerOptions{Instructions: serverInstructions})
+	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "cg", Version: v}, &mcpsdk.ServerOptions{Instructions: serverInstructions(g.invocationName())})
 	reg := newRunRegistry()
 	origin := runOrigin{SessionID: sessionID, Supervisor: supervisor}
 	registerRun(s, reg, g, origin)

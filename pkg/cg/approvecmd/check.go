@@ -184,7 +184,10 @@ func NewCheckCommand() *cobra.Command {
 			"every command it chains or nests, through &&, ||, |, ;, &, subshells, or\n" +
 			"command substitution, is checked; the exit code and verdict reflect the\n" +
 			"worst outcome across all of them: any refusal refuses, else any prompt\n" +
-			"prompts, else it runs.",
+			"prompts, else it runs.\n\n" +
+			"To check a candidate rules file before saving it, pipe it in and pass\n" +
+			"--project-config /dev/stdin. The candidate replaces the project file only.\n\n" +
+			"The rules reference is the `rules` help topic of cg.",
 
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -263,6 +266,8 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 		} else {
 			writeCheckText(cmd.OutOrStdout(), commands[0], verdicts[0], explained[0], results[0].Sandbox, store.Project.Path)
 		}
+
+		writeRulesPointer(cmd.OutOrStdout(), rulesHelpCommand(cmd), verdicts)
 
 		for _, warning := range warnings {
 			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
@@ -484,6 +489,17 @@ func writeCheckText(w io.Writer, argv []string, v approve.Verdict, layers []appr
 
 	if v.Decision == approve.DecisionPrompt {
 		fmt.Fprintln(w, "  hint: no rule matched; cg_run would prompt for interactive approval, or fail closed without one")
+	}
+}
+
+// writeRulesPointer prints one pointer to the rules reference when any verdict asks the agent to
+// write a rule: a prompt with no rule matched, or a blocked env.
+func writeRulesPointer(w io.Writer, rulesHelp string, verdicts []approve.Verdict) {
+	for _, v := range verdicts {
+		if v.Decision == approve.DecisionPrompt || len(v.BadEnvs) > 0 {
+			fmt.Fprintf(w, "hint: run `%s` for the rule syntax\n", rulesHelp)
+			return
+		}
 	}
 }
 

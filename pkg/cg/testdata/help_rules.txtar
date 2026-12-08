@@ -1,0 +1,10 @@
+exec cg help rules
+stdout 'approval rules that `cg mcp` applies'
+stdout 'The most specific rule decides'
+stdout 'Sandboxes'
+! stdout 'cg-rules'
+! stdout '`enc`'
+
+exec cg --help
+stdout 'Additional help topics:'
+stdout 'cg rules'

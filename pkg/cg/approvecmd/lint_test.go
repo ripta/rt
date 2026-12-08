@@ -150,3 +150,20 @@ func TestLintProjectConfigFlag(t *testing.T) {
 		t.Errorf("stdout = %q, want it to name alt.yaml", buf.String())
 	}
 }
+
+func TestLintPointsAtRulesHelpOnIssuesOnly(t *testing.T) {
+	root := t.TempDir()
+
+	out, err := runLint(t, root, "version: 1\ndeny:\n  - message: no kind here\n  - exact: [git]\n    prefix: [git]\n")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1", exitCode(t, err))
+	}
+	if n := strings.Count(out, "help rules"); n != 1 {
+		t.Errorf("pointer appears %d times, want once, after the issues: %q", n, out)
+	}
+
+	out, _ = runLint(t, t.TempDir(), "version: 1\nallow:\n  - prefix: [git, status]\n")
+	if strings.Contains(out, "help rules") {
+		t.Errorf("clean lint carries a pointer: %q", out)
+	}
+}

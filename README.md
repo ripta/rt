@@ -621,6 +621,9 @@ started before the pool did, so a pool's own members never feed its estimate. An
 agent that timed out can size its next `cg_wait` from `elapsed_ms` and
 `history`.
 
+<!-- cg-rules:begin -->
+This is the reference for the approval rules that `cg mcp` applies to `cg_run`.
+
 `cg_run` checks each command against an approval matcher before running it. The
 default mode prompts for unmatched commands when the client supports elicitation,
 and otherwise fails closed; `cg mcp --blindly-allow` skips the gate. Sandboxes still apply, as under
@@ -1010,6 +1013,7 @@ allow:
   run with the probe's message.
 - `cg check` runs the probe in its own shell, so it labels the result as that shell's state. The
   server probes its own process at start, and the two can differ.
+<!-- cg-rules:end -->
 
 
 `enc`

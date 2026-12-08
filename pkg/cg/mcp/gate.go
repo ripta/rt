@@ -25,8 +25,26 @@ type gate struct {
 	store        *approve.Store
 	blindlyAllow bool
 
+	// invocation is the command that runs this server's cg, such as "cg" or "rt cg". It names the
+	// help topic in refusals that ask for a rule edit. Empty means a standalone cg.
+	invocation string
+
 	pendingOnce sync.Once
 	pendingApps *pendingStore
+}
+
+// invocationName is nil-safe for a server built without a gate.
+func (g *gate) invocationName() string {
+	if g == nil {
+		return ""
+	}
+
+	return g.invocation
+}
+
+// rulesHelp is the command that prints the rules reference, as this server's cg is invoked.
+func (g *gate) rulesHelp() string {
+	return model.RulesHelpCommand(g.invocation)
 }
 
 // ruleWarnings returns the warnings for the rules the server holds now, for cg_info. They go to
@@ -430,7 +448,7 @@ func (g *gate) evaluate(call approvalCall, i int) (approve.Verdict, sandboxPlan,
 		return v, plan, err
 	}
 	if len(v.BadEnvs) > 0 {
-		return v, sandboxPlan{}, envRefusalError(call.Tool, v, g.store.Project.Path)
+		return v, sandboxPlan{}, envRefusalError(call.Tool, v, g.store.Project.Path, g.rulesHelp())
 	}
 
 	return v, sandboxPlan{}, refusalError(call.Tool, v)
@@ -511,15 +529,15 @@ func ruleLabels(list string, rules []*approve.Rule) string {
 // (Rule non-nil) points at permit_unsafe_envs; an unmatched command (Rule nil)
 // has no rule to carry an exemption, so the message points at the project file instead.
 // Behind a wrapper rule, the message names the layer and the rule that lacked the permit.
-func envRefusalError(tool string, v approve.Verdict, projectPath string) error {
+func envRefusalError(tool string, v approve.Verdict, projectPath, rulesHelp string) error {
 	bad := strings.Join(v.BadEnvs, ", ")
 	if layer, ok := refusingLayer(v); ok && v.Rule != nil {
-		return fmt.Errorf("%s refused: env override sets %s, which %s on %s does not permit; list them under permit_unsafe_envs to allow", tool, bad, ruleLabel("allow", v.Rule), layerName(layer))
+		return fmt.Errorf("%s refused: env override sets %s, which %s on %s does not permit; list them under permit_unsafe_envs to allow; run `%s` for the rule syntax", tool, bad, ruleLabel("allow", v.Rule), layerName(layer), rulesHelp)
 	}
 	if v.Rule != nil {
-		return fmt.Errorf("%s refused: env override sets %s, which the matching allow rule does not permit; list them under permit_unsafe_envs to allow", tool, bad)
+		return fmt.Errorf("%s refused: env override sets %s, which the matching allow rule does not permit; list them under permit_unsafe_envs to allow; run `%s` for the rule syntax", tool, bad, rulesHelp)
 	}
-	return fmt.Errorf("%s refused: env override sets %s, which a prompted command cannot permit; add an allow rule with permit_unsafe_envs to %s", tool, bad, projectPath)
+	return fmt.Errorf("%s refused: env override sets %s, which a prompted command cannot permit; add an allow rule with permit_unsafe_envs to %s; run `%s` for the rule syntax", tool, bad, projectPath, rulesHelp)
 }
 
 // refusingLayer returns the layer a wrapper chain refused at. It reports false when no wrapper
@@ -555,7 +573,7 @@ func ruleLabel(list string, rule *approve.Rule) string {
 // nor deny when no interactive prompt is available. The message points at the
 // ways to permit the command.
 func (g *gate) failClosedError(tool string) error {
-	return fmt.Errorf("%s refused: no rule matched and the client cannot prompt for approval; add an allow rule to %s or start cg mcp with --blindly-allow", tool, g.store.Project.Path)
+	return fmt.Errorf("%s refused: no rule matched and the client cannot prompt for approval; add an allow rule to %s or start cg mcp with --blindly-allow; run `%s` for the rule syntax", tool, g.store.Project.Path, g.rulesHelp())
 }
 
 // elicitationAvailable reports whether the calling client advertised the

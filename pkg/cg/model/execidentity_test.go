@@ -307,3 +307,25 @@ func TestCommandPrefix(t *testing.T) {
 		})
 	}
 }
+
+func TestRulesHelpCommand(t *testing.T) {
+	standalone := &cobra.Command{Use: "cg"}
+	mcpCmd := &cobra.Command{Use: "mcp"}
+	standalone.AddCommand(mcpCmd)
+	if got := RulesHelpCommand(CommandInvocation(mcpCmd)); got != "cg help rules" {
+		t.Errorf("standalone = %q, want cg help rules", got)
+	}
+
+	multi := &cobra.Command{Use: "rt"}
+	cgCmd := &cobra.Command{Use: "cg"}
+	multiMcp := &cobra.Command{Use: "mcp"}
+	multi.AddCommand(cgCmd)
+	cgCmd.AddCommand(multiMcp)
+	if got := RulesHelpCommand(CommandInvocation(multiMcp)); got != "rt cg help rules" {
+		t.Errorf("multicall = %q, want rt cg help rules", got)
+	}
+
+	if got := RulesHelpCommand(""); got != "cg help rules" {
+		t.Errorf("empty invocation = %q, want cg help rules", got)
+	}
+}

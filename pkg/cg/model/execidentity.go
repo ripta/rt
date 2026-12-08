@@ -53,6 +53,26 @@ func CommandPrefix(cmd *cobra.Command) []string {
 	return path[1:]
 }
 
+// CommandInvocation returns how the cg that owns cmd is run, such as `cg` or `rt cg`. It is the
+// parent's command path, and empty when cmd has no parent.
+func CommandInvocation(cmd *cobra.Command) string {
+	if parent := cmd.Parent(); parent != nil {
+		return parent.CommandPath()
+	}
+
+	return ""
+}
+
+// RulesHelpCommand names the help topic that prints the rules reference under invocation. An
+// empty invocation means a standalone cg.
+func RulesHelpCommand(invocation string) string {
+	if invocation == "" {
+		invocation = "cg"
+	}
+
+	return invocation + " help rules"
+}
+
 // CaptureExecIdentity records the identity of the running cg executable. prefix is the cg command
 // path below the executable. See CommandPrefix.
 func CaptureExecIdentity(prefix []string) (*ExecIdentity, error) {

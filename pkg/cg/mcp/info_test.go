@@ -122,7 +122,7 @@ func TestServerSendsInstructionsOnInitialize(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = cs.Close() })
 
-	if got := cs.InitializeResult().Instructions; got != serverInstructions {
+	if got := cs.InitializeResult().Instructions; got != serverInstructions("") {
 		t.Errorf("Instructions = %q, want serverInstructions", got)
 	}
 }

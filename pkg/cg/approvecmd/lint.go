@@ -59,7 +59,10 @@ func NewLintCommand() *cobra.Command {
 			"could not be located).\n\n" +
 			"Warnings are reported apart from errors and do not change the exit code. A\n" +
 			"second pass checks the merged rules for problems that span both files, and is\n" +
-			"skipped when either file has errors.",
+			"skipped when either file has errors.\n\n" +
+			"To lint a candidate project file before saving it, pipe it in and pass\n" +
+			"--project-config /dev/stdin.\n\n" +
+			"The rules reference is the `rules` help topic of cg.",
 
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -103,13 +106,21 @@ func (opts *lintOptions) run(cmd *cobra.Command, _ []string) error {
 		writeLintText(cmd.OutOrStdout(), "global", res.Global)
 		writeLintText(cmd.OutOrStdout(), "project", res.Project)
 		writeLintMergedText(cmd.OutOrStdout(), res.Merged)
+		if res.hasIssues() {
+			fmt.Fprintf(cmd.OutOrStdout(), "run `%s` for the rules reference\n", rulesHelpCommand(cmd))
+		}
 	}
 
-	if len(res.Global.Issues) > 0 || len(res.Project.Issues) > 0 || len(res.Merged.Issues) > 0 {
+	if res.hasIssues() {
 		return &model.ExitError{Code: 1}
 	}
 
 	return nil
+}
+
+// hasIssues reports whether any layer or the merged pass found an error.
+func (r lintResult) hasIssues() bool {
+	return len(r.Global.Issues) > 0 || len(r.Project.Issues) > 0 || len(r.Merged.Issues) > 0
 }
 
 // lintLayerResultFrom flattens a layer's diagnosis into its JSON/text shape.
@@ -197,4 +208,10 @@ func unwrapIssues(err error) []string {
 	}
 
 	return []string{err.Error()}
+}
+
+// rulesHelpCommand names the help topic the way this binary is invoked: `cg help rules`
+// standalone, `rt cg help rules` under the multicall binary.
+func rulesHelpCommand(cmd *cobra.Command) string {
+	return model.RulesHelpCommand(model.CommandInvocation(cmd))
 }
