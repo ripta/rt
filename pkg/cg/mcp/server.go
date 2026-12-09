@@ -6,6 +6,8 @@ package mcp
 
 import (
 	"fmt"
+	"os"
+	"os/signal"
 	"strings"
 	"time"
 
@@ -14,6 +16,7 @@ import (
 
 	"github.com/ripta/rt/pkg/cg/approve"
 	"github.com/ripta/rt/pkg/cg/model"
+	"github.com/ripta/rt/pkg/cg/session"
 	"github.com/ripta/rt/pkg/version"
 )
 
@@ -60,6 +63,11 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 		return fmt.Errorf("loading approval rules: %w", err)
 	}
 	g := &gate{store: store, blindlyAllow: opts.blindlyAllow, invocation: model.CommandInvocation(cmd)}
+
+	layer, stopSession := startSessionLayer(sessionDeps{Notify: signal.Notify, Stop: signal.Stop, Read: systemMarkerReader()})
+	defer stopSession()
+
+	g.session = layer
 
 	sessionID, err := model.GenerateSessionID()
 	if err != nil {
@@ -135,4 +143,65 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
 	return s
+}
+
+// sessionDeps is what the signal wiring needs from the process. Tests inject each field, so none of
+// them sends a real signal or reads a real marker.
+type sessionDeps struct {
+	Notify func(chan<- os.Signal, ...os.Signal)
+	Stop   func(chan<- os.Signal)
+	Read   markerReader
+}
+
+// startSessionLayer builds the session layer and installs the handler that drops its rules on the
+// hook's signal. It returns the layer and a function that removes the handler and waits for it.
+//
+// The handler is installed before the server serves a call. The channel holds one signal, so a
+// /clear that arrives while the handler is busy is not lost. The handler only drops rules and bumps
+// the epoch. It does no marker I/O. The next call reads the marker for the new session.
+//
+// A call that races the runtime's delivery of the signal to the handler can still see the old rules.
+// That window is as short as the one between the hook's write and its signal.
+func startSessionLayer(deps sessionDeps) (*sessionLayer, func()) {
+	layer := newSessionLayer(deps.Read)
+
+	c := make(chan os.Signal, 1)
+	deps.Notify(c, session.Signal)
+
+	done := make(chan struct{})
+
+	go func() {
+		defer close(done)
+
+		for range c {
+			layer.clear()
+		}
+	}()
+
+	return layer, func() {
+		deps.Stop(c)
+		close(c)
+		<-done
+	}
+}
+
+// systemMarkerReader reads the marker for this process's Claude Code ancestor. It resolves the marker
+// directory once. When that fails, the reader always fails, so the layer is unavailable and the
+// server still runs.
+func systemMarkerReader() markerReader {
+	dir, err := session.DefaultDir()
+	if err != nil {
+		return func() (string, error) { return "", err }
+	}
+
+	pid := os.Getpid()
+
+	return func() (string, error) {
+		m, err := session.FindMarker(dir, pid, session.SystemTable{})
+		if err != nil {
+			return "", err
+		}
+
+		return m.SessionID, nil
+	}
 }

@@ -402,7 +402,7 @@ The server registers eighteen tools:
 
 | Tool | Purpose |
 |------|---------|
-| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, build info, rule warnings, and the rules files with their state. |
+| `cg_info` | Report server diagnostics: start time, uptime, cwd, `session_id`, `capture_root`, build info, rule warnings, the rules files with their state, and the session layer with its rules. |
 | `cg_check` | Check what `cg_run` decides for commands without running them: the live verdict, and the verdict a restarted server would give, for the files on disk or for candidate rules text. |
 | `cg_run` | Run a command with capture; returns metadata and head/tail excerpts. |
 | `cg_run_many` | Run a flat pool of commands with a parallelism knob and a fail policy; returns a pool ID and a per-run summary. |
@@ -796,7 +796,9 @@ Rules rank in three steps, and the first step that separates two rules decides.
    `prefix`. One that ends right after them, such as `^make test$`, ranks as `exact`. One
    rule outranks another when it wins one of the two and ties the other. When one rule
    wins on kind and the other wins on form, neither outranks the other.
-3. The layer. At equal kind and form, a project rule outranks a global rule.
+3. The layer. At equal kind and form, a project rule outranks a global rule, and a global rule
+   outranks a session rule. A session rule is held in the server's memory for one Claude Code
+   session. It never decides over a file rule that equals it on the first two steps.
 
 The rules no other rule outranks are the deciding set. The order of the rules in a file
 never changes it, so a remember or a restart does not change a verdict.
@@ -914,7 +916,8 @@ the chain does not compete, and the covering prefix decides.
 A chain is path-form only when every rule in it is. It is a project rule only when every
 rule in it is. Otherwise it takes the least specific layer of any rule in it. So a global
 carve-out loses to an equal all-project chain, and a chain with one global rule loses to an
-equal project allow.
+equal project allow. A chain with a session rule takes the session layer, so it loses to an
+equal project or global allow.
 
 cg never reads the wrapper's flags. The rule's last token marks where the
 wrapper ends. The rule is a promise that the program, given exactly those
@@ -1290,6 +1293,13 @@ cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["ech
 - An error that is not a refusal has no trailer. That covers a bad argument, a failure after the command was
   allowed, a result that reports a start error, the errors of `cg_check` and the verdict text it returns, and a
   protocol error from a failed prompt.
+
+The session layer. `cg_check`'s `matches[].layer` can be `session`. A live verdict that a session rule is behind carries
+`session_layer`, one sentence that says the rule ends on `/clear`, on a restart, and on a client reconnect. The restart
+verdict holds no session rule, and neither does the rules file's `tests:` section. `cg_info` has a `session_layer`
+object with `layer`, `state` (`available` or `unavailable`), and `rules`, each with a `kind` and its `tokens`. An
+unavailable layer says why in `reason` and names the command that prints the hook entry in `hook_command`. `cg rule ls`
+and `cg check` never show session rules, since they run with no server.
 
 ### Tests
 

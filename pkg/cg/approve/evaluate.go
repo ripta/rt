@@ -467,7 +467,7 @@ func peelBetter(a, b wrapperMatch) bool {
 		return ra.path
 	}
 
-	return ra.layer < rb.layer
+	return moreSpecificLayer(ra.layer, rb.layer)
 }
 
 // peelEdge is a wrapper rule that reaches a layer from a parent layer.
@@ -495,7 +495,7 @@ func betterEdge(a, b peelEdge) bool {
 		return ra.path
 	}
 	if ra.layer != rb.layer {
-		return ra.layer < rb.layer
+		return moreSpecificLayer(ra.layer, rb.layer)
 	}
 
 	return wholeRuleKey(a.rule) < wholeRuleKey(b.rule)

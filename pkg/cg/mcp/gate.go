@@ -29,6 +29,10 @@ type gate struct {
 	// help topic in refusals that ask for a rule edit. Empty means a standalone cg.
 	invocation string
 
+	// session holds the rules remembered for the current Claude Code session. A nil layer holds
+	// none, so a gate built as a literal has no session layer.
+	session *sessionLayer
+
 	pendingOnce sync.Once
 	pendingApps *pendingStore
 }
@@ -239,9 +243,18 @@ func (g *gate) checkCall(call approvalCall) (gateOutcome, error) {
 	// the commands are judged again against the rules as they stand after the answers.
 	p := g.livePolicy()
 
-	_, _, verdicts, plans, err := g.evaluateAll(p, call)
+	again, _, verdicts, plans, err := g.evaluateAll(p, call)
 	if err != nil {
 		return gateOutcome{}, err
+	}
+
+	// A session rule can vanish between the two reads, such as on a signal. A command the first
+	// read allowed and this one prompts for was not in the form, so it never had an answer.
+	for _, i := range again {
+		if !slices.Contains(d.Needs, i) {
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: `%s` is no longer allowed, because a session rule it relied on ended; %s",
+				call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
+		}
 	}
 
 	permitted, err := g.permitted(p, call, verdicts, plans, outcome.NestedApproved)
@@ -264,9 +277,42 @@ type policy struct {
 	restart bool
 }
 
-// livePolicy is the rules the server holds now, remembered rules included.
+// livePolicy is the rules the server holds now, remembered rules included. The session layer is
+// composed in per call from one read of the marker, so one call judges against one snapshot.
 func (g *gate) livePolicy() policy {
-	return policy{rules: g.store.Ruleset(), projectPath: g.store.Project.Path}
+	rules := g.store.Ruleset().WithSessionAllows(g.sessionView().allows())
+
+	return policy{rules: rules, projectPath: g.store.Project.Path}
+}
+
+// sessionView reads the session layer once. A gate with no layer sees an unusable one.
+func (g *gate) sessionView() sessionView {
+	if g == nil {
+		return unusableView(reasonNoReader, 0)
+	}
+
+	return g.session.observe()
+}
+
+// sessionEpoch is the epoch a form built now carries.
+func (g *gate) sessionEpoch() uint64 { return g.sessionView().Epoch }
+
+// sessionAvailable reports whether a session remember would be accepted now. It reads the marker the
+// way the remember does, so what a form offers agrees with what an add accepts.
+func (g *gate) sessionAvailable() bool { return g.sessionView().Session != "" }
+
+// rememberSession holds an exact or prefix allow rule for the current session. formEpoch is the epoch
+// of the form the user answered. The rule is built and checked outside the layer's lock, and nothing
+// is written to any file.
+func (g *gate) rememberSession(formEpoch uint64, kind approve.RuleKind, tokens []string) error {
+	rule, err := g.store.SessionAllow(kind, tokens)
+	if err != nil {
+		return err
+	}
+
+	_, err = g.session.remember(formEpoch, sessionRule{Kind: kind, Tokens: slices.Clone(tokens), Rule: rule})
+
+	return err
 }
 
 // decisionKind is what the gate does with a call, before it asks or runs anything.

@@ -183,6 +183,7 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		DivergenceSnapshot: current,
 		Diverged:           changed,
 		Unreadable:         unreadable,
+		SessionEpoch:       g.sessionEpoch(),
 	})
 	if err != nil {
 		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))

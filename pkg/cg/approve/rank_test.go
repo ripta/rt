@@ -49,7 +49,12 @@ func (s ruleSpec) in(layer ruleLayer) ruleSpec {
 func (s ruleSpec) rule(t *testing.T) Rule {
 	t.Helper()
 
-	r := Rule{kind: s.kind, PermitUnsafeEnvs: s.permit, Message: s.message, AsBasename: s.asBase, layer: s.layer}
+	layer := s.layer
+	if layer == layerUnset {
+		layer = layerProject
+	}
+
+	r := Rule{kind: s.kind, PermitUnsafeEnvs: s.permit, Message: s.message, AsBasename: s.asBase, layer: layer}
 	switch s.kind {
 	case KindExact:
 		r.Exact = s.tokens
@@ -882,6 +887,10 @@ var outranksTests = []outranksTest{
 	{name: "higher count wins", a: rank{count: 3}, b: rank{count: 2, shape: shapeExact, path: true}, ab: true},
 	{name: "kind wins and form ties", a: rank{count: 2, shape: shapeExact, path: true}, b: rank{count: 2, shape: shapePrefix, path: true}, ab: true},
 	{name: "global over builtin", a: rank{count: 1, layer: layerGlobal}, b: rank{count: 1, layer: layerBuiltin}, ab: true},
+	{name: "global over session", a: rank{count: 1, layer: layerGlobal}, b: rank{count: 1, layer: layerSession}, ab: true},
+	{name: "project over session", a: rank{count: 1, layer: layerProject}, b: rank{count: 1, layer: layerSession}, ab: true},
+	{name: "session over builtin", a: rank{count: 1, layer: layerSession}, b: rank{count: 1, layer: layerBuiltin}, ab: true},
+	{name: "any layer over unset", a: rank{count: 1, layer: layerBuiltin}, b: rank{count: 1}, ab: true},
 	{name: "layer never overrides a kind", a: rank{count: 2, shape: shapePrefix, layer: layerProject}, b: rank{count: 2, shape: shapeExact, layer: layerGlobal}, ba: true},
 }
 

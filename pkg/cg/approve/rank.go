@@ -10,19 +10,44 @@ import (
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
-// ruleLayer is the file a rule came from.
+// ruleLayer is where a rule came from: a file, or the session.
 //
-// A lower value is a more specific layer.
-//
-// The zero value is the project layer. A rule built without a layer ranks as a project rule, as a
-// remembered rule does.
+// The zero value is unset. No rule ranks as a project rule by default, and an unset layer is the
+// least specific, so a rule that lost its layer never wins a tie against a rule from a file. A
+// layer is compared only through moreSpecificLayer and leastSpecificLayer, never by its number.
 type ruleLayer int
 
 const (
-	layerProject ruleLayer = iota
+	layerUnset ruleLayer = iota
+	layerProject
 	layerGlobal
+	layerSession
 	layerBuiltin
 )
+
+// order maps a layer to its position, where a lower position is a more specific layer. An unset layer
+// sorts past the builtin layer.
+func (l ruleLayer) order() int {
+	if l == layerUnset {
+		return int(layerBuiltin) + 1
+	}
+
+	return int(l)
+}
+
+// moreSpecificLayer reports whether layer a is more specific than layer b.
+func moreSpecificLayer(a, b ruleLayer) bool {
+	return a.order() < b.order()
+}
+
+// leastSpecificLayer returns the less specific of two layers.
+func leastSpecificLayer(a, b ruleLayer) ruleLayer {
+	if moreSpecificLayer(a, b) {
+		return b
+	}
+
+	return a
+}
 
 // rankShape orders the match kinds at equal count. A higher value is more specific.
 type rankShape int
@@ -69,7 +94,7 @@ func (a rank) outranks(b rank) bool {
 
 	switch {
 	case k == 0 && f == 0:
-		return a.layer < b.layer
+		return moreSpecificLayer(a.layer, b.layer)
 	case k >= 0 && f >= 0:
 		return true
 	}
@@ -323,7 +348,8 @@ func compareChain(members []rank, a rank) chainRel {
 // chain is path-form only when every rule in it is.
 //
 // The layer is the least specific layer of the wrapper rules and the inner member, so the chain is
-// a project rule only when every rule in it is.
+// a project rule only when every rule in it is. A chain with a session member is a session rule, or
+// a builtin rule when a member is.
 func chainMembers(wrappers []*Rule, inner []rank) []rank {
 	w := wrappers[0].ranking()
 	n := w.count
@@ -334,7 +360,7 @@ func chainMembers(wrappers []*Rule, inner []rank) []rank {
 			count: n + m.count,
 			shape: m.shape,
 			path:  w.path && m.path,
-			layer: max(w.layer, m.layer),
+			layer: leastSpecificLayer(w.layer, m.layer),
 		})
 	}
 

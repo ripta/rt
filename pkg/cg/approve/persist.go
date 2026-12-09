@@ -81,22 +81,9 @@ func (s *Store) AppendProjectAllowExact(tokens []string, strategy WriteStrategy)
 // It also refuses a rule that holds a credential-shaped token. Only the rule being
 // appended is checked. Rules already in the file are the user's and are left as they are.
 func (s *Store) appendProjectAllow(rule Rule, strategy WriteStrategy) error {
-	tokens := tokensOf(&rule)
-	if len(tokens) == 0 {
-		return fmt.Errorf("%s rule must have at least one token", rule.kind)
-	}
-	if positions := CredentialPositions(tokens); len(positions) > 0 {
-		return fmt.Errorf("refusing to remember %s: %s looks like a credential: %w", rule.kind, DescribePositions(positions), ErrCredentialToken)
-	}
-	if dashFirstToken(&rule) {
-		return fmt.Errorf("refusing to remember %s: %w", describeRule(&rule), ErrDashFirstToken)
-	}
-
-	if err := s.tilde.expandRule(&rule, sectionAllow); err != nil {
-		return fmt.Errorf("refusing to remember %s: %w", describeRule(&rule), err)
-	}
-	if rule.inert {
-		return fmt.Errorf("refusing to remember %s: %s", describeRule(&rule), rule.inertReason)
+	rule, err := s.prepareRemembered(rule)
+	if err != nil {
+		return err
 	}
 
 	live := func() { s.appendLiveAllow(rule) }
@@ -111,6 +98,33 @@ func (s *Store) appendProjectAllow(rule Rule, strategy WriteStrategy) error {
 	}
 
 	return nil
+}
+
+// prepareRemembered applies the checks every remembered rule passes, whether it is saved to the
+// project file or held for the session. It returns the rule with a leading ~ expanded.
+//
+// It refuses a rule with no token, a token that looks like a credential, a first token that starts
+// with a dash, and a rule whose ~user cannot be resolved.
+func (s *Store) prepareRemembered(rule Rule) (Rule, error) {
+	tokens := tokensOf(&rule)
+	if len(tokens) == 0 {
+		return rule, fmt.Errorf("%s rule must have at least one token", rule.kind)
+	}
+	if positions := CredentialPositions(tokens); len(positions) > 0 {
+		return rule, fmt.Errorf("refusing to remember %s: %s looks like a credential: %w", rule.kind, DescribePositions(positions), ErrCredentialToken)
+	}
+	if dashFirstToken(&rule) {
+		return rule, fmt.Errorf("refusing to remember %s: %w", describeRule(&rule), ErrDashFirstToken)
+	}
+
+	if err := s.tilde.expandRule(&rule, sectionAllow); err != nil {
+		return rule, fmt.Errorf("refusing to remember %s: %w", describeRule(&rule), err)
+	}
+	if rule.inert {
+		return rule, fmt.Errorf("refusing to remember %s: %s", describeRule(&rule), rule.inertReason)
+	}
+
+	return rule, nil
 }
 
 // renderRejectedError reports that the document a write rendered no longer loads, such as a
@@ -261,19 +275,9 @@ func (s *Store) appendLiveAllow(rule Rule) {
 	compileMatch(&rule, s.projectRoot)
 	rule.layer = layerProject
 	cur := s.rules.Load()
-	next := &Ruleset{
-		Mode:     cur.Mode,
-		Deny:     cur.Deny,
-		Allow:    append(slices.Clone(cur.Allow), rule),
-		Restrict: cur.Restrict,
-
-		Sandboxes: cur.Sandboxes,
-
-		checkoutAlias: cur.checkoutAlias,
-		projectRoot:   cur.projectRoot,
-		tilde:         cur.tilde,
-	}
-	s.rules.Store(next)
+	next := *cur
+	next.Allow = append(slices.Clone(cur.Allow), rule)
+	s.rules.Store(&next)
 }
 
 // containsRule reports whether rules holds a rule equal to r by kind and the

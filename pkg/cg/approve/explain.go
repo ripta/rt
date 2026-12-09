@@ -179,11 +179,15 @@ func (s rankShape) String() string {
 // String renders a rule layer for display.
 func (l ruleLayer) String() string {
 	switch l {
+	case layerProject:
+		return ProjectLayerLabel
 	case layerGlobal:
 		return GlobalLayerLabel
+	case layerSession:
+		return SessionLayerLabel
 	case layerBuiltin:
 		return BuiltinLayerLabel
 	default:
-		return ProjectLayerLabel
+		return "unset"
 	}
 }

@@ -102,6 +102,10 @@ type pendingEntry struct {
 	// DivergenceSnapshot says nothing. The retry skips the remember.
 	Unreadable bool
 
+	// SessionEpoch is the session layer's epoch when the first round was built. A session remember
+	// is refused when a signal bumped the epoch since.
+	SessionEpoch uint64
+
 	// Carry is set on an entry minted for a later round. It holds what the earlier rounds
 	// settled, so the later one asks only about the forms that still need an answer.
 	Carry *carriedRound
