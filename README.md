@@ -625,12 +625,12 @@ environment the MCP config passes. When the two differ in either variable, the
 server finds no marker and offers no session choice.
 <!-- cg-session-hook:end -->
 
-Remove the hook before you install a cg without `cg session`. Check the build you
-are moving to with `cg session hook`. An unknown-command error means it lacks the
-hook. Delete the entry from `hooks.SessionStart` first. Otherwise the hook fails
-on every Claude Code start, clear, resume, and compaction. Old markers under `cg/sessions` in the
-state directory are safe to delete. Every later cg keeps serving the entry, so an
-upgrade needs no change.
+Remove the hook before you install a cg without `cg session`. Check the build
+you are moving to with `cg session hook`. An unknown-command error means it
+lacks the hook. Delete the entry from `hooks.SessionStart` first. Otherwise the
+hook fails on every Claude Code start, clear, resume, and compaction. Old
+markers under `cg/sessions` in the state directory are safe to delete. Every
+later cg keeps serving the entry, so an upgrade needs no change.
 
 `cg_run_many` runs a flat pool of commands. Each argv in `commands` runs
 `repeat` times, through at most `parallelism` workers. Parallelism defaults to
