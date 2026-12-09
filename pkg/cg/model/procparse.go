@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"time"
 )
 
 // The parsers below read the raw formats of the darwin and linux process lookups. They are
@@ -76,4 +77,49 @@ func splitCmdline(cmdline []byte) []string {
 		argv[i] = string(p)
 	}
 	return argv
+}
+
+// procClockTicks is the unit of the start time in /proc/<pid>/stat. The kernel exposes USER_HZ,
+// which is 100 on every Linux ABI.
+const procClockTicks = 100
+
+// parseProcStatStartTicks reads the start time, in clock ticks since boot, from /proc/<pid>/stat.
+// It is field 22, which is the twentieth field after the command name.
+func parseProcStatStartTicks(stat []byte) (uint64, error) {
+	end := bytes.LastIndexByte(stat, ')')
+	if end < 0 {
+		return 0, fmt.Errorf("malformed stat: no command name")
+	}
+
+	fields := bytes.Fields(stat[end+1:])
+	if len(fields) < 20 {
+		return 0, fmt.Errorf("malformed stat: %d fields after the command name", len(fields))
+	}
+
+	ticks, err := strconv.ParseUint(string(fields[19]), 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("malformed stat start time: %w", err)
+	}
+	return ticks, nil
+}
+
+// parseBootTime reads the btime line of /proc/stat.
+func parseBootTime(procStat []byte) (time.Time, error) {
+	for _, line := range bytes.Split(procStat, []byte{'\n'}) {
+		rest, ok := bytes.CutPrefix(line, []byte("btime "))
+		if !ok {
+			continue
+		}
+
+		secs, err := strconv.ParseInt(string(bytes.TrimSpace(rest)), 10, 64)
+		if err != nil {
+			return time.Time{}, fmt.Errorf("malformed btime: %w", err)
+		}
+		return time.Unix(secs, 0), nil
+	}
+	return time.Time{}, errors.New("no btime in /proc/stat")
+}
+
+func procStart(boot time.Time, ticks uint64) time.Time {
+	return boot.Add(time.Duration(ticks) * time.Second / procClockTicks)
 }

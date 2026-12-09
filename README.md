@@ -526,6 +526,74 @@ A `/clear` starts a new Claude Code session and transcript, but it neither
 restarts `cg mcp` nor updates its environment. So one cg session can span a
 `/clear`, and a resume splits one conversation across two cg sessions.
 
+The `SessionStart` hook sees what the server cannot. Claude Code 2.1.337,
+observed on 2026-12-08, with a probe server and a probe hook in a scratch
+project. The recheck is to repeat each row and compare.
+
+| Event | `cg mcp` process | `SessionStart` hook | `source`, `session_id` |
+|---|---|---|---|
+| New session | new | runs | `startup`, the new ID |
+| `/clear` | same | runs | `clear`, a new ID |
+| `/compact` | same | runs | `compact`, the same ID |
+| in-app `/resume` | same | runs | `resume`, the resumed session's ID |
+| in-app `/branch` | same | runs | `fork`, a new ID |
+| `claude --resume` | new | runs | `resume`, the resumed session's ID |
+| `claude --resume --fork-session` | new | runs | `fork`, a new ID |
+| `/mcp` reconnect of the server | new, under the same Claude Code process | does not run | none |
+| A subagent started by the Agent tool | same, shared with its parent | does not run | none |
+| A separate `claude -p` started from a command | its own, under the child | runs for the child, with the child's own Claude Code process as parent | `startup`, the child's ID |
+| A child Claude Code started from a sandboxed command | its own | fails: `mkdir` under `~/.claude/session-env` is denied | none |
+
+The hook's parent is the Claude Code process, and the `cg mcp` server descends
+from that same process. A server started through a wrapper script sits one
+level lower, so the match is by ancestry. Claude Code sets `CLAUDE_PID` in a
+hook's environment but not in a server's. A server inherits whatever value its
+launcher had, so in a nested session it names the outer process. cg never
+reads `CLAUDE_PID`.
+
+Other observations, all under 2.1.337:
+
+- A server can start before its hook has run, or after. The two start within
+  about 300 ms of each other in either order.
+- A `PreToolUse` hook's `updatedInput` reaches an MCP tool call.
+- A tool call's `_meta` carries only `claudecode/toolUseId` and
+  `progressToken`. No session ID reaches a stdio server.
+- A terminal resize sends the server `SIGWINCH`. A suspend and resume of
+  Claude Code sends it `SIGTSTP` and `SIGCONT`. Nothing sent it `SIGUSR1` or
+  `SIGUSR2`. A Go process with no handler for either keeps running.
+- Not observed: an unsandboxed child Claude Code started from inside a probe
+  session, and a real shell `fg` after a suspend.
+
+`cg session start` is the command that Claude Code's `SessionStart` hook runs.
+It writes a marker for the Claude Code process, under `$XDG_STATE_HOME/cg/sessions`
+or `~/.local/state/cg/sessions`, as `<pid>.json` in a mode 0700 directory.
+On a `/clear` it also sends `SIGUSR1` to every `cg mcp` server beneath that
+process. The marker holds the Claude Code process's start time, so a later
+process that reuses the pid never reads it. A sandbox profile should protect
+the directory.
+
+<!-- cg-session-hook:begin -->
+Add this entry to the `hooks.SessionStart` array of a Claude Code settings file,
+such as `~/.claude/settings.json`. It uses `cg` from `PATH`, which survives an
+upgrade of the binary. Print it with the `cg` binary your MCP config names.
+
+```json
+{
+  "hooks": [
+    { "type": "command", "command": "cg session start" }
+  ]
+}
+```
+
+The entry has no `matcher`, so it runs on every start, clear, resume, and
+compaction.
+
+The hook and the server find the marker through `XDG_STATE_HOME`, else `HOME`.
+The hook runs with Claude Code's environment, and the server runs with the
+environment the MCP config passes. When the two differ in either variable, the
+server finds no marker and offers no session choice.
+<!-- cg-session-hook:end -->
+
 `cg_run_many` runs a flat pool of commands. Each argv in `commands` runs
 `repeat` times, through at most `parallelism` workers. Parallelism defaults to
 1, which executes runs in listed order with repeats consecutive. `on_error`

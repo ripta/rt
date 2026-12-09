@@ -1,0 +1,23 @@
+exec cg session hook
+stdout 'hooks.SessionStart'
+stdout 'cg session start'
+! stdout 'cg-session-hook'
+
+stdin payload.json
+exec cg session start
+! stdout .
+! stderr .
+
+stdin empty.txt
+! exec cg session start
+stderr 'decoding hook input'
+
+stdin nosource.json
+! exec cg session start
+stderr 'no source'
+
+-- payload.json --
+{"session_id":"11111111-2222-3333-4444-555555555555","hook_event_name":"SessionStart","source":"startup","extra":1}
+-- empty.txt --
+-- nosource.json --
+{"session_id":"s"}

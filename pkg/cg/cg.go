@@ -1,7 +1,8 @@
-// Package cg assembles the full `cg` command tree: the capture-run model's
-// own subcommands (package model), the MCP server (package mcp), and the
-// approval-rules subcommands (package approvecmd). It is the single place
-// that has to know about every subcommand package, so any binary that calls
+// Package cg assembles the full `cg` command tree. It holds the capture-run model's own
+// subcommands (package model), the MCP server (package mcp), the approval-rules subcommands
+// (package approvecmd), and the session-hook subcommands (package session).
+//
+// It is the single place that has to know about every subcommand package. Any binary that calls
 // NewCommand gets all of them without repeating the wiring itself.
 package cg
 
@@ -11,9 +12,11 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/ripta/rt"
 	"github.com/ripta/rt/pkg/cg/approvecmd"
 	"github.com/ripta/rt/pkg/cg/mcp"
 	"github.com/ripta/rt/pkg/cg/model"
+	"github.com/ripta/rt/pkg/cg/session"
 )
 
 // ExitError re-exports model.ExitError so callers that only import cg for
@@ -57,6 +60,7 @@ func NewCommand() *cobra.Command {
 	c.AddCommand(approvecmd.NewCheckCommand())
 	c.AddCommand(approvecmd.NewLintCommand())
 	c.AddCommand(approvecmd.NewRuleCommand())
+	c.AddCommand(session.NewCommand(rt.README))
 	c.AddCommand(newRulesHelpCommand())
 
 	return c
