@@ -103,8 +103,13 @@ type pendingEntry struct {
 	Unreadable bool
 
 	// SessionEpoch is the session layer's epoch when the first round was built. A session remember
-	// is refused when a signal bumped the epoch since.
+	// is refused when a signal bumped the epoch since. It stays the first round's epoch for the whole
+	// carried round, so a form asked again cannot remember into a session the first form never saw.
 	SessionEpoch uint64
+
+	// SessionOffered reports whether the forms of the current round offered the session choice. A
+	// session answer on a form that did not offer it reads as no.
+	SessionOffered bool
 
 	// Carry is set on an entry minted for a later round. It holds what the earlier rounds
 	// settled, so the later one asks only about the forms that still need an answer.
@@ -272,7 +277,7 @@ func cloneArgvs(argvs [][]string) [][]string {
 // carriedRound is what an input-required round hands to the next one. Commands, Argvs, and the
 // call's arguments already ride in the entry itself, so this holds only the answers.
 //
-// Nothing runs and nothing is written between rounds. Rules, Strategy, and Notes wait here until
+// Nothing runs and nothing is written between rounds. Rules, Divergence, and Notes wait here until
 // the last round resolves, which then writes every remember at once.
 type carriedRound struct {
 	// Rules are the remembers that passed so far. Their retryable flags are kept.
@@ -281,9 +286,10 @@ type carriedRound struct {
 	// Notes are the warnings earlier rounds produced for the final result.
 	Notes []string
 
-	// Strategy is the divergence answer. It is meaningful only when the entry Diverged, and the
-	// later round has no divergence form to read it from.
-	Strategy approve.WriteStrategy
+	// Divergence is the first round's divergence answer, resolved whenever the entry Diverged. The
+	// later round has no divergence form to read it from, and a form asked again can switch to a
+	// project remember there, so the answer cannot wait for a project rule to exist.
+	Divergence *divergenceOutcome
 
 	// Approved holds the indexes of the commands an earlier round actually got an accept for, from a
 	// rule form or a sandbox form. A command the later round still needs, but that is neither here nor
@@ -294,8 +300,18 @@ type carriedRound struct {
 	Failed map[string]askAgain
 }
 
+// divergenceOutcome is how the divergence form was answered. A negative Strategy means the
+// remembers that save to the project file are skipped, and Warning is the note a skip carries.
+type divergenceOutcome struct {
+	Strategy approve.WriteStrategy
+	Warning  string
+}
+
 // askAgain is what a form asked again shows.
 type askAgain struct {
+	// Scope is the choice the failed form carried. The form shows it selected again.
+	Scope rememberScope
+
 	// Prefill is the failed edit, or nil when the field holds the original suggestion.
 	Prefill []string
 
@@ -314,9 +330,13 @@ func (c *carriedRound) clone() *carriedRound {
 	out := &carriedRound{
 		Rules:    make([]rememberRule, len(c.Rules)),
 		Notes:    slices.Clone(c.Notes),
-		Strategy: c.Strategy,
 		Approved: slices.Clone(c.Approved),
 		Failed:   make(map[string]askAgain, len(c.Failed)),
+	}
+
+	if c.Divergence != nil {
+		d := *c.Divergence
+		out.Divergence = &d
 	}
 
 	for i, rule := range c.Rules {

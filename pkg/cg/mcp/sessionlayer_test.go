@@ -146,7 +146,7 @@ func TestZeroValueLayersHaveNoSession(t *testing.T) {
 	if got := g.livePolicy().rules; got != g.store.Ruleset() {
 		t.Errorf("a gate with no session layer composed a new ruleset")
 	}
-	if g.sessionAvailable() {
+	if g.sessionView().Session != "" {
 		t.Errorf("a gate with no session layer offers the session choice")
 	}
 }

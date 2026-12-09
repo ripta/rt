@@ -1037,15 +1037,15 @@ The form says so and names the bare-name edit that does.
 A prompt for a program that heads a wrapper rule says so in the rule field's
 description. Its remembered rule is always `exact`, so the form has no box. A
 trimmed field is rejected, and so is a respelled first token that names a
-wrapper program. The accepted edits are a first-token respelling or unchecking
-remember. Write a `wrapper` rule by hand for the family. Remember never creates
+wrapper program. The accepted edits are a first-token respelling or setting
+remember to no. Write a `wrapper` rule by hand for the family. Remember never creates
 a `wrapper` rule.
 
 A rejected edit is asked about again on a client at protocol 2026-07-28 or
 later. The second round shows only the failed forms. Each carries a note that
 names the accepted edits and the command the edit misses. Nothing runs and
 nothing is written until the second round resolves. Then every remembered rule
-is written at once. Unchecking remember runs the command without saving. Decline
+is written at once. Setting remember to no runs the command without saving. Decline
 or cancel refuses it. A further failed edit asks again.
 
 An older client gets no second round. The command runs, the remember is skipped,
@@ -1061,7 +1061,7 @@ known token prefixes such as `ghp_`, `github_pat_`, `sk-`, `AKIA`, and `xox`.
 When the pre-filled rule has such a token, the field's description names its
 position. When a remembered rule has one, nothing is saved. The edit goes
 through the second round, or the legacy warning, with a note that names the
-position and never the token. The note lists unchecking remember, then writing
+position and never the token. The note lists setting remember to no, then writing
 the rule by hand, then trimming the rule to the tokens before the credential. A
 trim widens the rule. The project-file writer refuses the same tokens.
 

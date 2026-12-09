@@ -111,7 +111,7 @@ var approvalE2ETests = []approvalE2ETest{
 	{
 		Name:     "accept runs the command",
 		Project:  "version: 1\n",
-		Approval: accept(map[string]any{"remember": false}),
+		Approval: accept(map[string]any{"remember": rememberNo}),
 
 		WantForms:  1,
 		AbsentFile: []string{"prefix:"},
@@ -128,7 +128,7 @@ var approvalE2ETests = []approvalE2ETest{
 	{
 		Name:     "remember writes a rule that goes live",
 		Project:  "version: 1\n",
-		Approval: accept(map[string]any{"remember": true, "rule": "[echo, hi]"}),
+		Approval: accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
 
 		WantForms: 1,
 		WantLive:  true,
@@ -138,7 +138,7 @@ var approvalE2ETests = []approvalE2ETest{
 		Name:       "divergence reload and merge keeps the disk change",
 		Project:    baseRules,
 		Edit:       editRules,
-		Approval:   accept(map[string]any{"remember": true, "rule": "[echo, hi]"}),
+		Approval:   accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
 		Divergence: accept(map[string]any{"choice": divergeReloadMerge}),
 
 		WantForms: 2,
@@ -149,7 +149,7 @@ var approvalE2ETests = []approvalE2ETest{
 		Name:       "divergence skip runs the command and leaves the file",
 		Project:    baseRules,
 		Edit:       editRules,
-		Approval:   accept(map[string]any{"remember": true, "rule": "[echo, hi]"}),
+		Approval:   accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
 		Divergence: accept(map[string]any{"choice": divergeSkip}),
 
 		WantForms:  2,
@@ -255,7 +255,7 @@ func TestApprovalEndToEndRunManyAsksOncePerDistinctCommand(t *testing.T) {
 			t.Setenv("TMPDIR", t.TempDir())
 
 			g := newTestGate(t, "version: 1\n", false)
-			script := &formScript{Approval: accept(map[string]any{"remember": false})}
+			script := &formScript{Approval: accept(map[string]any{"remember": rememberNo})}
 			cs := connectGate(t, g, version, script.handle)
 
 			out, refusal, err := callGated(t, cs, "cg_run_many", map[string]any{
@@ -312,9 +312,9 @@ func TestApprovalEndToEndGroupedRound(t *testing.T) {
 		Name:      "cg_run_many",
 		Arguments: args,
 		InputResponses: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-			"approval-2": accept(map[string]any{"remember": false}),
-			"approval-3": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+			"approval-2": accept(map[string]any{"remember": rememberNo}),
+			"approval-3": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 		},
 		RequestState: first.RequestState,
 	})

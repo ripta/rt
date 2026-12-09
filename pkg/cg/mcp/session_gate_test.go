@@ -25,8 +25,8 @@ func sessionGate(t *testing.T, project string, m *fakeMarker) *gate {
 func rememberFor(t *testing.T, g *gate, kind approve.RuleKind, tokens ...string) {
 	t.Helper()
 
-	if err := g.rememberSession(g.sessionEpoch(), kind, tokens); err != nil {
-		t.Fatalf("rememberSession %v: %v", tokens, err)
+	if warnings := g.rememberSession(g.sessionView().Epoch, []rememberRule{{Scope: scopeSession, Kind: kind, Tokens: tokens}}); len(warnings) > 0 {
+		t.Fatalf("rememberSession %v: %v", tokens, warnings)
 	}
 }
 
@@ -252,7 +252,7 @@ func TestDroppedSessionRuleMidCallIsStale(t *testing.T) {
 	// The retry reads the marker twice: once to decide, once to judge again after the answers.
 	m.then("A", "B")
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": false})}))
+	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}))
 	if err == nil || !strings.Contains(err.Error(), "date") || !strings.Contains(err.Error(), "no longer allowed") {
 		t.Fatalf("retry error = %v, want date refused as stale", err)
 	}
@@ -279,7 +279,7 @@ func TestFormApprovedCommandRunsAfterTheSessionEnds(t *testing.T) {
 
 	m.then("A", "B")
 
-	out, err := g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": false})}))
+	out, err := g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}))
 	if err != nil || out.Pending != nil {
 		t.Errorf("retry = %+v, %v; want the approved command to run", out, err)
 	}
@@ -307,7 +307,7 @@ func TestRequestStampsTheSessionEpoch(t *testing.T) {
 
 	g.session.clear()
 
-	if err := g.rememberSession(entry.SessionEpoch, approve.KindPrefix, []string{"echo"}); err == nil {
+	if warnings := g.rememberSession(entry.SessionEpoch, []rememberRule{{Scope: scopeSession, Kind: approve.KindPrefix, Tokens: []string{"echo"}}}); len(warnings) == 0 {
 		t.Errorf("a remember from a form built before a signal was accepted")
 	}
 }
