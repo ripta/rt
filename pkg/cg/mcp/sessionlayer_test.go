@@ -98,6 +98,25 @@ func TestSessionRuleAppliesOnlyInItsSession(t *testing.T) {
 	}
 }
 
+// A read that sees the same session ID again keeps the rules. A compaction keeps the Claude Code
+// session, so the README says a session rule survives it.
+func TestSameSessionReadKeepsRules(t *testing.T) {
+	t.Parallel()
+
+	l := newSessionLayer(newFakeMarker("A").read)
+
+	if _, err := l.remember(0, prefixRule(t, "make")); err != nil {
+		t.Fatalf("remember: %v", err)
+	}
+
+	first := l.observe()
+	for range 3 {
+		if got := l.observe(); got.Session != "A" || len(got.Rules) != 1 || got.Epoch != first.Epoch {
+			t.Fatalf("a re-read of session A: %+v, want one rule and epoch %d", got, first.Epoch)
+		}
+	}
+}
+
 func TestUnusableMarkerDropsTheLayer(t *testing.T) {
 	t.Parallel()
 

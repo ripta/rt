@@ -528,7 +528,18 @@ restarts `cg mcp` nor updates its environment. So one cg session can span a
 
 The `SessionStart` hook sees what the server cannot. Claude Code 2.1.337,
 observed on 2026-12-08, with a probe server and a probe hook in a scratch
-project. The recheck is to repeat each row and compare.
+project.
+
+Recheck the table after upgrading Claude Code. Run `claude --version` and
+compare it with the version above. Use a scratch project, and pass scratch files
+with `--settings` and `--mcp-config`. In the scratch settings, add a second
+`SessionStart` hook that appends its input to a file. `cat >> /tmp/cg-hook.log`
+is enough. Trigger each event in the table. Read `source` and `session_id` from
+the log. Call `cg_info` before and after each event. A changed `started_at`
+means a new server. `session_layer` shows whether the session choice is
+offered. When every row matches, update the version and date above. A row that
+differs can let session rules outlive a `/clear`. Stop using the session choice
+until the change is understood.
 
 | Event | `cg mcp` process | `SessionStart` hook | `source`, `session_id` |
 |---|---|---|---|
@@ -569,13 +580,33 @@ It writes a marker for the Claude Code process, under `$XDG_STATE_HOME/cg/sessio
 or `~/.local/state/cg/sessions`, as `<pid>.json` in a mode 0700 directory.
 On a `/clear` it also sends `SIGUSR1` to every `cg mcp` server beneath that
 process. The marker holds the Claude Code process's start time, so a later
-process that reuses the pid never reads it. A sandbox profile should protect
-the directory.
+process that reuses the pid never reads it.
+
+Protect the marker directory from gated commands. A command that can write it
+can make the server offer the session choice with no hook installed. It can
+also drop the session's rules. It cannot add a rule, since every rule comes from
+a form you accepted. A command under a cg sandbox profile can be kept out. Deny
+writes under the state directory. When `XDG_STATE_HOME` is unset, the line is:
+
+    (deny file-write* (subpath (string-append (param "HOME") "/.local/state/cg")))
+
+When `XDG_STATE_HOME` is set to an absolute path, point the subpath at
+`$XDG_STATE_HOME/cg` instead. That also covers the history key in the same
+directory. A command that runs with no sandbox runs as you and can write it
+anyway.
+
+To install the hook, run `cg session hook` with the binary your MCP config
+names. If the config runs `rt cg mcp`, run `rt cg session hook`. The entry it
+prints then runs `rt cg session start`. Paste the entry, then start a new Claude
+Code session. `cg_info` then reports `session_layer` as `available`. The hook
+finds cg through Claude Code's `PATH`. When that `PATH` lacks it, the hook
+fails, and the session choice is not offered. Do not replace the name with a
+versioned install path. An upgrade can remove that path.
 
 <!-- cg-session-hook:begin -->
 Add this entry to the `hooks.SessionStart` array of a Claude Code settings file,
-such as `~/.claude/settings.json`. It uses `cg` from `PATH`, which survives an
-upgrade of the binary. Print it with the `cg` binary your MCP config names.
+such as `~/.claude/settings.json`. Add it once. It runs cg by its name on
+`PATH`, not by a path. An upgrade of the binary keeps it working.
 
 ```json
 {
@@ -593,6 +624,13 @@ The hook runs with Claude Code's environment, and the server runs with the
 environment the MCP config passes. When the two differ in either variable, the
 server finds no marker and offers no session choice.
 <!-- cg-session-hook:end -->
+
+Remove the hook before you install a cg without `cg session`. Check the build you
+are moving to with `cg session hook`. An unknown-command error means it lacks the
+hook. Delete the entry from `hooks.SessionStart` first. Otherwise the hook fails
+on every Claude Code start, clear, resume, and compaction. Old markers under `cg/sessions` in the
+state directory are safe to delete. Every later cg keeps serving the entry, so an
+upgrade needs no change.
 
 `cg_run_many` runs a flat pool of commands. Each argv in `commands` runs
 `repeat` times, through at most `parallelism` workers. Parallelism defaults to
@@ -1044,9 +1082,10 @@ a `wrapper` rule.
 A rejected edit is asked about again on a client at protocol 2026-07-28 or
 later. The second round shows only the failed forms. Each carries a note that
 names the accepted edits and the command the edit misses. Nothing runs and
-nothing is written until the second round resolves. Then every remembered rule
-is written at once. Setting remember to no runs the command without saving. Decline
-or cancel refuses it. A further failed edit asks again.
+nothing is written until the second round resolves. Then every project rule is
+written at once. Every session rule is held at once. Setting remember to no runs
+the command without saving. Decline or cancel refuses it. A further failed edit
+asks again.
 
 An older client gets no second round. The command runs, the remember is skipped,
 and the tool result warns with the same note. A rejected edit beside a declined
@@ -1069,6 +1108,36 @@ The check misses what it has no shape for, such as `mysql -phunter2`,
 `--password hunter2`, `curl -u user:pass`, a token in a query parameter, a
 `Bearer` value with no digit, and an opaque value. No warning does not mean a
 rule is free of secrets. Read the rule before remembering it.
+
+### Remembering for the Claude Code session
+
+The approval form's `remember` field has three choices. `no` runs the command and
+saves nothing. `project` saves the rule to the project rules file. `session` holds
+the rule in the server's memory for the current Claude Code session.
+
+The form lists `session` only when the `SessionStart` hook is installed. Run
+`cg session hook` to print the hook entry. Without the hook, the form offers `no`
+and `project`. `cg_info` then reports `session_layer` as `unavailable`, with the
+reason and the command that prints the entry.
+
+A session rule is never written to a file. The project rules file is unchanged.
+A session remember refuses credential-shaped tokens too. The reason is that
+`cg_info` lists session rules with their tokens.
+
+A session rule lasts until `/clear` or until the server exits, whichever comes
+first. `/compact` keeps the Claude Code session, so it keeps the rule. An in-app
+`/resume` or `/branch` moves to another Claude Code session, so the rule stops
+applying. Moving back to an earlier session does not bring its rules back. That
+session offers no `session` choice until a `/mcp` reconnect.
+
+A `claude --resume` starts a new server, so every command asks again. A `/mcp`
+reconnect also starts a new server, with no session rules. After a reconnect the
+form still offers `session`.
+
+cg has no command that revokes one session rule. To drop a rule you approved by
+mistake, reconnect the server with `/mcp`. That drops every session rule, and
+later commands ask again. `cg_info` lists the current session's rules under
+`session_layer`.
 
 ### Sandboxes
 
@@ -1107,7 +1176,8 @@ allow:
 - Only `exact`, `prefix`, `glob`, and `regex` allow rules take `sandbox`. A wrapped command runs
   under the sandbox of its inner rule. The most specific rule decides the sandbox, and equally
   specific rules that name different sandboxes refuse the call.
-- A command that a prompt approves, and a rule that remember saves, runs with no sandbox.
+- A command that a prompt approves, and a rule that remember adds, to the file or to the session,
+  runs with no sandbox.
 - Each profile is read once at load and applied as written, so editing the file later changes
   nothing until cg restarts. The load also compiles it by running it on `/usr/bin/true`, and a
   profile that is missing or does not compile fails the load. A profile that imports another file

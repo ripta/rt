@@ -2,21 +2,46 @@ package session
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/spf13/cobra"
 
+	"github.com/ripta/rt/pkg/cg/model"
 	"github.com/ripta/rt/pkg/cg/readmesection"
 )
 
 const (
 	hookBeginMarker = "<!-- cg-session-hook:begin -->"
 	hookEndMarker   = "<!-- cg-session-hook:end -->"
+
+	// hookCommandJSON is the one JSON string the README entry holds for the command, quotes included.
+	// HookEntry swaps the name in it for the invocation of the cg that prints the entry.
+	hookCommandJSON = `"cg session start"`
 )
 
 // HookSection returns the part of doc between the hook markers, trimmed. A missing marker, an end
 // before its begin, or an empty section is an error, so the command never prints nothing.
 func HookSection(doc string) (string, error) {
 	return readmesection.Between(doc, hookBeginMarker, hookEndMarker, "hook")
+}
+
+// HookEntry returns the hook section for the cg that runs as invocation, such as `cg` or `rt cg`.
+// An empty invocation or `cg` returns the section unchanged. Any other invocation replaces the one
+// command string, so a user who mounts cg under another binary gets an entry that binary can run.
+//
+// The invocation is a command path and never a filesystem path, so the entry still survives an
+// upgrade of the binary. The subcommand name, its arguments, and its input are the same under every
+// invocation.
+func HookEntry(section, invocation string) (string, error) {
+	if invocation == "" || invocation == "cg" {
+		return section, nil
+	}
+
+	if n := strings.Count(section, hookCommandJSON); n != 1 {
+		return "", fmt.Errorf("hook section holds %d copies of %s, want exactly one", n, hookCommandJSON)
+	}
+
+	return strings.Replace(section, hookCommandJSON, `"`+invocation+` session start"`, 1), nil
 }
 
 type startOptions struct {
@@ -75,8 +100,8 @@ func newHookCommand(opts *hookOptions) *cobra.Command {
 	return &cobra.Command{
 		Use:   "hook",
 		Short: "Print the SessionStart hook entry to add to Claude Code's settings",
-		Long: "Print the hook entry that makes Claude Code run `cg session start`, and the settings array it\n" +
-			"belongs in. cg edits no settings file.",
+		Long: "Print the hook entry, for the cg this command runs as, and the settings array it belongs in.\n" +
+			"cg edits no settings file.",
 
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
@@ -88,7 +113,12 @@ func newHookCommand(opts *hookOptions) *cobra.Command {
 				return fmt.Errorf("the hook entry is unavailable in this build: %w", err)
 			}
 
-			_, err = fmt.Fprintln(cmd.OutOrStdout(), section)
+			entry, err := HookEntry(section, model.CommandInvocation(cmd.Parent()))
+			if err != nil {
+				return fmt.Errorf("the hook entry is unavailable in this build: %w", err)
+			}
+
+			_, err = fmt.Fprintln(cmd.OutOrStdout(), entry)
 			return err
 		},
 	}

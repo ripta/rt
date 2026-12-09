@@ -1,6 +1,7 @@
 exec cg session hook
 stdout 'hooks.SessionStart'
-stdout 'cg session start'
+stdout '"command": "cg session start"'
+! stdout 'rt cg'
 ! stdout 'cg-session-hook'
 
 stdin payload.json
