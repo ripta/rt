@@ -130,7 +130,7 @@ func answerProbeTask(t *testing.T, p *taskProbe, id, action string) {
 		t.Fatalf("marshaling answer: %v", err)
 	}
 
-	ack, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: map[string]json.RawMessage{taskProbeInputKey: raw}})
+	ack, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: map[string]json.RawMessage{taskProbeKey(1): raw}})
 	if err != nil {
 		t.Fatalf("tasks/update: %v", err)
 	}
@@ -173,7 +173,7 @@ var taskProbeTests = []taskProbeTest{
 	{
 		Name: "an answer after the deadline is logged and ignored", Case: taskCaseFail,
 		Answer: "decline", AnswerAt: 25 * time.Second, PollAt: 30 * time.Second, WantStatus: taskFailed,
-		WantText: "no answer to the form", WantEvent: `late answer "decline" ignored`,
+		WantText: "no answer to the form", WantEvent: "late answer for [approval-1] ignored",
 	},
 	{
 		Name: "the answer case never expires", Case: taskCaseAnswer,
@@ -336,5 +336,62 @@ func TestTaskProbeWithoutTasksReportsWhy(t *testing.T) {
 
 	if out.TaskCreated || !strings.Contains(out.Note, "do not list the "+tasksExtension) {
 		t.Errorf("output = %+v, want no task and the reason", out)
+	}
+}
+
+// TestTaskProbeAnswersInParts proves a task with several forms stays waiting until every form is
+// answered, lists only the forms still outstanding, and logs how many keys each update carried. The
+// log is what the live run reads to learn whether a client answers forms together or one at a time.
+func TestTaskProbeAnswersInParts(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	p := newTaskProbe(clock.Now)
+
+	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer, Requests: 3})
+
+	first := getProbeTask(t, p, id)
+	if got := len(first["inputRequests"].(map[string]any)); got != 3 {
+		t.Fatalf("outstanding forms = %d, want 3", got)
+	}
+
+	answerKeys(t, p, id, taskProbeKey(2))
+
+	second := getProbeTask(t, p, id)
+	if second["status"] != taskInputRequired {
+		t.Fatalf("status after one answer = %v, want input_required", second["status"])
+	}
+	outstanding := second["inputRequests"].(map[string]any)
+	if _, ok := outstanding[taskProbeKey(2)]; ok || len(outstanding) != 2 {
+		t.Fatalf("outstanding = %v, want forms 1 and 3", outstanding)
+	}
+
+	answerKeys(t, p, id, taskProbeKey(1), taskProbeKey(3), taskProbeKey(2))
+
+	if got := getProbeTask(t, p, id)["status"]; got != taskCompleted {
+		t.Fatalf("status = %v, want completed", got)
+	}
+
+	for _, want := range []string{"1 key(s) in this update", "3 key(s) in this update", "approval-2 ignored: not outstanding"} {
+		if !logMentions(p, want) {
+			t.Errorf("log = %+v, want an event mentioning %q", p.events, want)
+		}
+	}
+}
+
+// answerKeys accepts the named forms in one update.
+func answerKeys(t *testing.T, p *taskProbe, id string, keys ...string) {
+	t.Helper()
+
+	raw, err := json.Marshal(mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"note": "hi"}})
+	if err != nil {
+		t.Fatalf("marshaling answer: %v", err)
+	}
+
+	responses := map[string]json.RawMessage{}
+	for _, key := range keys {
+		responses[key] = raw
+	}
+
+	if _, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: responses}); err != nil {
+		t.Fatalf("tasks/update: %v", err)
 	}
 }
