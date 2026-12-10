@@ -257,10 +257,31 @@ var poolDeclineTests = []poolDeclineTest{
 		Name: "several declines name every command in command order",
 		Answers: map[string]*mcpsdk.ElicitResult{
 			"echo a":   decline(),
+			"printf b": decline(),
+			"true c":   accept(map[string]any{"remember": rememberNo}),
+		},
+		WantRefusal: "cg_run_many refused: 2 commands were declined at the approval prompt\n  echo a\n  printf b\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["echo","a"],"argvs":[["echo","a"],["printf","b"]]}`,
+	},
+	{
+		Name: "a dismissed prompt is told apart from a decline and shares its trailer",
+		Answers: map[string]*mcpsdk.ElicitResult{
+			"echo a":   decline(),
 			"printf b": accept(map[string]any{"remember": rememberNo}),
 			"true c":   cancel(),
 		},
-		WantRefusal: "cg_run_many refused: 2 commands were declined at the approval prompt\n  echo a\n  true c\n" +
+		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  echo a\n" +
+			"cg_run_many refused: the approval prompt was dismissed without an answer, so the command did not run\n  true c\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["echo","a"],"argvs":[["echo","a"],["true","c"]]}`,
+	},
+	{
+		Name: "several dismissed prompts name every command in command order",
+		Answers: map[string]*mcpsdk.ElicitResult{
+			"echo a":   cancel(),
+			"printf b": accept(map[string]any{"remember": rememberNo}),
+			"true c":   cancel(),
+		},
+		WantRefusal: "cg_run_many refused: the approval prompts were dismissed without an answer, so 2 commands did not run\n  echo a\n  true c\n" +
 			`cg-refusal: {"version":1,"reason":"declined","argv":["echo","a"],"argvs":[["echo","a"],["true","c"]]}`,
 	},
 	{

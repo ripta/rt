@@ -18,6 +18,10 @@ import (
 const (
 	actionAccept = "accept"
 
+	// actionCancel is a prompt dismissed without an explicit choice. It refuses like a decline, but
+	// the refusal says nobody answered, since the user may be away rather than saying no.
+	actionCancel = "cancel"
+
 	divergeReloadMerge = "reload_merge"
 	divergeOverwrite   = "overwrite"
 	divergeSkip        = "skip"

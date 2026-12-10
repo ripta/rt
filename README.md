@@ -1346,7 +1346,9 @@ cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["ech
 - Quotes, newlines, and U+2028 inside an argument are escaped, so the trailer stays on one line. A byte that is not
   valid UTF-8 becomes U+FFFD. A long argument appears whole, and appears twice, in `argv` and in `argvs`.
 - `reason` is one of these codes. A client treats a code it does not know as a refusal it cannot classify.
-  - `declined` means the user declined or cancelled an approval prompt. `argvs` lists the declined commands.
+  - `declined` means the user declined or cancelled an approval prompt. `argvs` lists the declined commands. The text
+    above the trailer tells the two apart. A cancelled prompt reads as dismissed without an answer, since the user
+    may be away rather than saying no.
   - `deny` means a deny rule matched.
   - `restrict` means a restrict rule matched and no allow rule did.
   - `unsafe_env` means the env override sets a variable that no rule permits.

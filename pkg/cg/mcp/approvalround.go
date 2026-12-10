@@ -250,7 +250,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		}
 	}
 
-	var declined []int
+	var declined, dismissed []int
 	var rules []rememberRule
 	var notes []string
 	var failed []failedEdit
@@ -327,6 +327,10 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		// along with a decline to record a deny rule. We deliberately do not add an in-form
 		// "always accept / always decline" enum to work around that: the prompt already carries
 		// Accept and Decline buttons, and duplicating that choice inside the form is clunky.
+		if res.Action == actionCancel {
+			dismissed = append(dismissed, asking...)
+			continue
+		}
 		if res.Action != actionAccept {
 			declined = append(declined, asking...)
 			continue
@@ -360,7 +364,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 	approved = append(approved, approvedNested...)
 
-	refusing := answerErr != nil || len(declined) > 0 || len(nestedDeclined) > 0
+	refusing := answerErr != nil || len(declined) > 0 || len(dismissed) > 0 || len(nestedDeclined) > 0
 
 	var again, skipped []failedEdit
 	var offered bool
@@ -390,18 +394,16 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 		return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, answerErr), unanswered...)
 	}
-	if len(declined) > 0 || len(nestedDeclined) > 0 {
+	if len(declined) > 0 || len(dismissed) > 0 || len(nestedDeclined) > 0 {
 		var refusals []string
 
+		pool := len(call.Argvs) > 1
 		if len(declined) > 0 {
-			slices.Sort(declined)
-
-			argvs := make([][]string, len(declined))
-			for j, i := range declined {
-				argvs[j] = call.Argvs[i]
-			}
-
-			refusals = append(refusals, declinedError(call.Tool, argvs, len(call.Argvs) > 1, warning).Error())
+			refusals = append(refusals, declinedError(call.Tool, sortedArgvs(call, declined), pool, warning).Error())
+			warning = ""
+		}
+		if len(dismissed) > 0 {
+			refusals = append(refusals, dismissedError(call.Tool, sortedArgvs(call, dismissed), pool, warning).Error())
 			warning = ""
 		}
 
@@ -421,9 +423,11 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 			}
 		}
 
+		// A dismissed prompt keeps the declined code: the trailer's contract defines declined as
+		// declined or cancelled, so only the text tells the two apart.
 		err := errors.New(strings.Join(refusals, "\n"))
-		if len(declined) > 0 {
-			return gateOutcome{}, refuse(reasonDeclined, call, err, declined...)
+		if plain := append(slices.Clone(declined), dismissed...); len(plain) > 0 {
+			return gateOutcome{}, refuse(reasonDeclined, call, err, plain...)
 		}
 
 		return gateOutcome{}, refuse(reasonSandboxDeclined, call, err, nestedIdx...)
@@ -834,6 +838,43 @@ func resolutionChanged(a, b *model.Resolution) bool {
 	}
 
 	return a.Resolved != b.Resolved || a.Canonical != b.Canonical
+}
+
+// sortedArgvs returns the commands at idx in command order.
+func sortedArgvs(call approvalCall, idx []int) [][]string {
+	sorted := slices.Clone(idx)
+	slices.Sort(sorted)
+
+	argvs := make([][]string, len(sorted))
+	for j, i := range sorted {
+		argvs[j] = call.Argvs[i]
+	}
+
+	return argvs
+}
+
+// dismissedError refuses the call for every command whose prompt was dismissed without an answer,
+// listed in command order. It gives no retry advice: a prompt nobody answered may mean the user is
+// away, and an automatic retry would only raise the same prompt again.
+func dismissedError(tool string, dismissed [][]string, pool bool, warning string) error {
+	var b strings.Builder
+	if len(dismissed) == 1 {
+		fmt.Fprintf(&b, "%s refused: the approval prompt was dismissed without an answer, so the command did not run", tool)
+	} else {
+		fmt.Fprintf(&b, "%s refused: the approval prompts were dismissed without an answer, so %d commands did not run", tool, len(dismissed))
+	}
+
+	if pool {
+		for _, argv := range dismissed {
+			fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
+		}
+	}
+
+	if warning != "" {
+		fmt.Fprintf(&b, "\n%s", warning)
+	}
+
+	return errors.New(b.String())
 }
 
 // declinedError refuses the call for every declined command, listed in command order. The warning

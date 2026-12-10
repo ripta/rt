@@ -115,7 +115,7 @@ var roundTests = []roundTest{
 		Answers: mcpsdk.InputResponseMap{"approval-1": cancel()},
 
 		WantForms: 1,
-		WantErr:   "declined at the approval prompt",
+		WantErr:   "cg_run refused: the approval prompt was dismissed without an answer, so the command did not run",
 	},
 	{
 		Name:    "remember writes a trimmed field as a prefix rule",
