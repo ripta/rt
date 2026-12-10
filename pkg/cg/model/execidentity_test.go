@@ -275,6 +275,30 @@ func TestRunSupervisedThroughAMountedCommand(t *testing.T) {
 	}
 }
 
+// TestRunSupervisedThroughACommandLink covers the multi-call binary run through its cg link, which is
+// how a client that starts `cg mcp` runs it. The server's command path is `rt cg mcp`, so its prefix
+// is ["cg"], but the link's name already selects cg. Spawning `cg cg supervise-run` made every run
+// fail with "reading supervisor ack: EOF".
+func TestRunSupervisedThroughACommandLink(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	id := newTestIdentity(t, copyTestBinary(t, "cg"))
+	id.Prefix = []string{"cg"}
+
+	run, err := RunSupervised([]string{"echo", "hello"}, SuperviseOptions{Supervisor: id})
+	if err != nil {
+		t.Fatalf("RunSupervised: %v", err)
+	}
+	waitDone(t, run, 5*time.Second)
+
+	out, err := os.ReadFile(filepath.Join(run.Dir, "stdout"))
+	if err != nil {
+		t.Fatalf("read stdout: %v", err)
+	}
+	if string(out) != "hello\n" {
+		t.Errorf("stdout = %q, want %q", out, "hello\n")
+	}
+}
+
 type commandPrefixTest struct {
 	Name   string
 	Path   []string
