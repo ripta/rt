@@ -5,14 +5,32 @@ import (
 	"testing"
 	"time"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/ripta/rt/pkg/cg/session"
 )
+
+// mustServer returns a function that fails the test when newServer does, so a call site can pass
+// newServer's results straight through.
+func mustServer(t *testing.T) func(*mcpsdk.Server, error) *mcpsdk.Server {
+	t.Helper()
+
+	return func(s *mcpsdk.Server, err error) *mcpsdk.Server {
+		t.Helper()
+
+		if err != nil {
+			t.Fatalf("newServer: %v", err)
+		}
+
+		return s
+	}
+}
 
 // TestNewServerDoesNotPanic checks that newServer constructs the MCP server
 // and registers cg_run without panicking. AddTool panics on bad schema, so a
 // successful return is the assertion.
 func TestNewServerDoesNotPanic(t *testing.T) {
-	s := newServer("test", time.Time{}, "", nil, nil)
+	s := mustServer(t)(newServer("test", time.Time{}, "", nil, nil))
 	if s == nil {
 		t.Fatalf("newServer returned nil")
 	}
