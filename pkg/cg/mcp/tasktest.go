@@ -173,7 +173,7 @@ type taskAck struct {
 }
 
 func registerTaskTest(s *mcpsdk.Server, p *taskProbe) error {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        taskProbeTool,
 		Description: "Diagnostic: answer this call with an MCP task (tasks extension) whose form waits on the user, to observe how the client follows the task and what it does with the form when the task ends unanswered. Cases: answer, fail, cancel, complete, and log, which returns every request and status change the probe saw. It runs nothing.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in taskProbeInput) (*mcpsdk.CallToolResult, taskProbeOutput, error) {

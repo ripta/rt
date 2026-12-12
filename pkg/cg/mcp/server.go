@@ -163,6 +163,14 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	return s, nil
 }
 
+// addTool registers a tool marked read-only. Claude Code prompts in plan mode for any tool without
+// readOnlyHint, even one that settings allow. cg gates the commands it runs through its own approval
+// rules, so every cg tool registers through here and declares the hint.
+func addTool[In, Out any](s *mcpsdk.Server, t *mcpsdk.Tool, h mcpsdk.ToolHandlerFor[In, Out]) {
+	t.Annotations = &mcpsdk.ToolAnnotations{ReadOnlyHint: true}
+	mcpsdk.AddTool(s, t, h)
+}
+
 // sessionDeps is what the signal wiring needs from the process. Tests inject each field, so none of
 // them sends a real signal or reads a real marker.
 type sessionDeps struct {

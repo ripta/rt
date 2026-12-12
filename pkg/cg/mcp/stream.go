@@ -46,11 +46,11 @@ type streamOutput struct {
 }
 
 func registerStreams(s *mcpsdk.Server) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_stdout",
 		Description: "Fetch captured stdout for a run. Defaults to the first 16 KiB; max_bytes caps the response (max 1 MiB), from=\"tail\" reads the final window, offset pages through head reads. Works for in-flight runs. Output content_encoding is \"utf8\" when bytes validate as UTF-8 and \"base64\" otherwise (or when forced via input).",
 	}, makeStreamHandler("stdout"))
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_stderr",
 		Description: "Fetch captured stderr for a run. Defaults to the first 16 KiB; max_bytes caps the response (max 1 MiB), from=\"tail\" reads the final window, offset pages through head reads. Works for in-flight runs. Output content_encoding is \"utf8\" when bytes validate as UTF-8 and \"base64\" otherwise (or when forced via input).",
 	}, makeStreamHandler("stderr"))

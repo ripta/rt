@@ -181,7 +181,7 @@ type checkCaps struct {
 }
 
 func registerCheck(s *mcpsdk.Server, g *gate, origin runOrigin) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_check",
 		Description: checkDescription(model.RulesHelpCommand(g.invocationName())),
 		InputSchema: requiredInputSchema[checkInput](),

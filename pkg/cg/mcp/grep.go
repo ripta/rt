@@ -27,7 +27,7 @@ type grepMatch = model.GrepMatch
 type grepOutput = model.GrepResult
 
 func registerGrep(s *mcpsdk.Server) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_grep",
 		Description: "Search a run's captured output line by line and return matching lines with stream and 1-based line number. Supply exactly one of text (fixed string) or pattern (RE2 regex). Searches both streams by default; streams selects stdout or stderr. Supports case_insensitive and invert_match. Works for in-flight runs. Lines with invalid UTF-8 are base64-encoded and tagged content_encoding: \"base64\".",
 	}, handleGrep)
