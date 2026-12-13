@@ -300,22 +300,32 @@ func TestNestedAskPromptsAndAcceptingRunsWithoutTheProfile(t *testing.T) {
 	}
 }
 
+// nestedRefusalAnswer is one answer to a sandbox prompt and the refusal text it must produce.
+type nestedRefusalAnswer struct {
+	Result *mcpsdk.ElicitResult
+	Want   string
+}
+
 func TestNestedAskDecliningRefuses(t *testing.T) {
 	for _, version := range approvalProtocols {
 		for _, blindly := range []bool{false, true} {
 			t.Run(version, func(t *testing.T) {
 				n := newNestedFixture(t, model.SandboxNested, "ask", blindly)
 
-				for _, result := range []*mcpsdk.ElicitResult{decline(), cancel()} {
-					rec := &schemaRecorder{Result: result}
+				answers := []nestedRefusalAnswer{
+					{Result: decline(), Want: `without sandbox "go" was declined`},
+					{Result: cancel(), Want: `the prompt to run without sandbox "go" was dismissed without an answer, so the command did not run`},
+				}
+				for _, answer := range answers {
+					rec := &schemaRecorder{Result: answer.Result}
 					cs := connectGate(t, n.Gate, version, rec.handle)
 
 					out, refusal, err := callGated(t, cs, "cg_run", map[string]any{"command": n.command()})
 					if err != nil || out != nil {
 						t.Fatalf("cg_run: out = %v, err = %v, want a tool error", out, err)
 					}
-					if !strings.Contains(refusal, `without sandbox "go" was declined`) {
-						t.Errorf("refusal = %q, want the declined prompt named", refusal)
+					if !strings.Contains(refusal, answer.Want) {
+						t.Errorf("%s: refusal = %q, want %q", answer.Result.Action, refusal, answer.Want)
 					}
 				}
 			})

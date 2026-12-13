@@ -127,7 +127,7 @@ var secondRoundAnswerTests = []secondRoundAnswerTest{
 	{Name: "a matching edit saves", Answer: accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}), WantFile: "prefix: [echo]"},
 	{Name: "a remember of no runs without saving", Answer: accept(map[string]any{"remember": rememberNo}), AbsentFile: "echo"},
 	{Name: "a decline refuses", Answer: decline(), WantErr: "declined at the approval prompt", AbsentFile: "echo"},
-	{Name: "a cancel refuses", Answer: cancel(), WantErr: "declined at the approval prompt", AbsentFile: "echo"},
+	{Name: "a cancel refuses", Answer: cancel(), WantErr: "dismissed without an answer", AbsentFile: "echo"},
 	{Name: "a further failure asks again", Answer: accept(map[string]any{"remember": rememberProject, "rule": "[echo, nope]"}), WantPending: true},
 	{Name: "an unreadable field asks again", Answer: accept(map[string]any{"remember": rememberProject, "rule": "not a list"}), WantPending: true},
 }

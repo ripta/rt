@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -95,26 +96,55 @@ func entryNestedForms(entry *pendingEntry) ([]string, map[string][]int) {
 	return ids, members
 }
 
-// declinedAsk is a command whose sandbox prompt was declined.
+// declinedAsk is a command whose sandbox prompt was declined, or dismissed without an answer.
 type declinedAsk struct {
-	Index   int
-	Argv    []string
-	Sandbox string
+	Index     int
+	Argv      []string
+	Sandbox   string
+	Dismissed bool
 }
 
-// nestedDeclinedError refuses the call for every command whose sandbox prompt was declined. A pool
-// names what was declined, so the user can tell which form refused.
-func nestedDeclinedError(tool string, declined []declinedAsk, pool bool) error {
-	msg := fmt.Sprintf("%s refused: running without the sandbox was declined at the approval prompt", tool)
-	if len(declined) == 1 && !pool {
-		msg = fmt.Sprintf("%s refused: running without sandbox %q was declined at the approval prompt", tool, declined[0].Sandbox)
-	} else {
-		for _, d := range declined {
-			msg += fmt.Sprintf("\n  %s (sandbox %q)", visibleArgs(d.Argv), d.Sandbox)
+// nestedDeclinedError refuses the call for every command whose sandbox prompt was declined or
+// dismissed. A pool names what was refused, so the user can tell which form refused. Declined and
+// dismissed prompts get separate lines, so a prompt nobody answered never reads as a no.
+func nestedDeclinedError(tool string, asks []declinedAsk, pool bool) error {
+	var declined, dismissed []declinedAsk
+	for _, d := range asks {
+		if d.Dismissed {
+			dismissed = append(dismissed, d)
+		} else {
+			declined = append(declined, d)
 		}
 	}
 
-	return errors.New(msg)
+	var parts []string
+	if len(declined) > 0 {
+		parts = append(parts, nestedRefusalText(tool, declined, pool,
+			"%s refused: running without sandbox %q was declined at the approval prompt",
+			"%s refused: running without the sandbox was declined at the approval prompt"))
+	}
+	if len(dismissed) > 0 {
+		parts = append(parts, nestedRefusalText(tool, dismissed, pool,
+			"%s refused: the prompt to run without sandbox %q was dismissed without an answer, so the command did not run",
+			"%s refused: the prompt to run without the sandbox was dismissed without an answer, so the commands below did not run"))
+	}
+
+	return errors.New(strings.Join(parts, "\n"))
+}
+
+// nestedRefusalText renders one kind of sandbox refusal. A lone command outside a pool names its
+// sandbox in the sentence. Otherwise each command is listed with its sandbox.
+func nestedRefusalText(tool string, asks []declinedAsk, pool bool, single, many string) string {
+	if len(asks) == 1 && !pool {
+		return fmt.Sprintf(single, tool, asks[0].Sandbox)
+	}
+
+	msg := fmt.Sprintf(many, tool)
+	for _, d := range asks {
+		msg += fmt.Sprintf("\n  %s (sandbox %q)", visibleArgs(d.Argv), d.Sandbox)
+	}
+
+	return msg
 }
 
 // readNested reads the answers to the sandbox forms of a retry. It returns the commands the user
@@ -151,7 +181,7 @@ func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sand
 
 		if res.Action != actionAccept {
 			for _, i := range cmds {
-				declined = append(declined, declinedAsk{Index: i, Argv: call.Argvs[i], Sandbox: plans[i].Sandbox.Name})
+				declined = append(declined, declinedAsk{Index: i, Argv: call.Argvs[i], Sandbox: plans[i].Sandbox.Name, Dismissed: res.Action == actionCancel})
 			}
 
 			continue
