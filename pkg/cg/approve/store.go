@@ -120,6 +120,7 @@ const (
 const (
 	GlobalLayerLabel  = "global"
 	ProjectLayerLabel = "project"
+	SessionLayerLabel = "session"
 	BuiltinLayerLabel = "builtin"
 )
 

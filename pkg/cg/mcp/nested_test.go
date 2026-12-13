@@ -348,7 +348,7 @@ func TestNestedAskMixesWithRulePromptsInOneRound(t *testing.T) {
 
 			script := &commandScript{Answers: map[string]*mcpsdk.ElicitResult{
 				nested: accept(map[string]any{}),
-				rule:   accept(map[string]any{"remember": false}),
+				rule:   accept(map[string]any{"remember": rememberNo}),
 			}}
 			cs := connectGate(t, n.Gate, version, script.handle)
 
@@ -390,7 +390,7 @@ func TestNestedAskDeclinedKeepsTheRememberOfAnAcceptedRuleForm(t *testing.T) {
 
 			commands := [][]string{n.command(), {"printf", "b"}}
 			script := &commandScript{Answers: map[string]*mcpsdk.ElicitResult{
-				visibleArgs(commands[1]): accept(map[string]any{"remember": true, "rule": "[printf, b]"}),
+				visibleArgs(commands[1]): accept(map[string]any{"remember": rememberProject, "rule": "[printf, b]"}),
 			}}
 			cs := connectGate(t, n.Gate, version, script.handle)
 
@@ -441,10 +441,10 @@ func TestNestedApprovalSurvivesASecondRoundForAFailedRememberEdit(t *testing.T) 
 		case strings.Contains(req.Params.Message, "without sandbox"):
 			return accept(map[string]any{}), nil
 		case strings.Contains(req.Params.Message, "needs another look"):
-			return accept(map[string]any{"remember": true, "rule": "[printf]"}), nil
+			return accept(map[string]any{"remember": rememberProject, "rule": "[printf]"}), nil
 		}
 
-		return accept(map[string]any{"remember": true, "rule": "[printf, bye]"}), nil
+		return accept(map[string]any{"remember": rememberProject, "rule": "[printf, bye]"}), nil
 	}
 	cs := connectGate(t, n.Gate, protocolMultiRoundTrip, handler)
 

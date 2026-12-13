@@ -73,22 +73,22 @@ type credentialAnswerTest struct {
 var credentialAnswerTests = []credentialAnswerTest{
 	{
 		Name:     "an unchanged field",
-		Answer:   map[string]any{"remember": true},
-		WantNote: []string{"credential at token 3", "nothing was saved", "Uncheck remember", "write the rule by hand", "trim the rule to the tokens before token 3", "widens the rule"},
+		Answer:   map[string]any{"remember": rememberProject},
+		WantNote: []string{"credential at token 3", "nothing was saved", "Set remember to no", "write the rule by hand", "trim the rule to the tokens before token 3", "widens the rule"},
 	},
 	{
 		Name:     "the box ticked",
-		Answer:   map[string]any{"remember": true, "allow_extra_args": true},
-		WantNote: []string{"credential at token 3", "Uncheck remember"},
+		Answer:   map[string]any{"remember": rememberProject, "allow_extra_args": true},
+		WantNote: []string{"credential at token 3", "Set remember to no"},
 	},
 	{
 		Name:     "an edited field that keeps the token",
-		Answer:   map[string]any{"remember": true, "rule": "[echo, hi, " + secretToken + "]"},
+		Answer:   map[string]any{"remember": rememberProject, "rule": "[echo, hi, " + secretToken + "]"},
 		WantNote: []string{"credential at token 3"},
 	},
 	{
 		Name:     "a header value",
-		Answer:   map[string]any{"remember": true, "rule": "[echo, \"" + secretHeader + "\"]"},
+		Answer:   map[string]any{"remember": rememberProject, "rule": "[echo, \"" + secretHeader + "\"]"},
 		WantNote: []string{"credential at token 2"},
 	},
 }
@@ -121,7 +121,7 @@ func TestRememberRefusesACredentialInTheSecondRound(t *testing.T) {
 				}
 			}
 
-			if i, j, k := strings.Index(note, "Uncheck remember"), strings.Index(note, "write the rule by hand"), strings.Index(note, "trim the rule"); i > j || (k >= 0 && j > k) {
+			if i, j, k := strings.Index(note, "Set remember to no"), strings.Index(note, "write the rule by hand"), strings.Index(note, "trim the rule"); i > j || (k >= 0 && j > k) {
 				t.Errorf("the note lists the exits out of order:\n%s", note)
 			}
 
@@ -130,7 +130,7 @@ func TestRememberRefusesACredentialInTheSecondRound(t *testing.T) {
 			}
 
 			final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-				"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, hi]"}),
+				"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
 			}))
 			if err != nil || final.Pending != nil || final.Warning != "" {
 				t.Fatalf("a trim before the token = %+v, %v; want a clean run", final, err)
@@ -153,7 +153,7 @@ func TestCredentialAsFirstTokenOffersNoTrim(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[" + secretToken + "]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[" + secretToken + "]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
@@ -174,7 +174,7 @@ func TestCredentialAndWrapperRefusalsOfferOnlyEditsThatPassBoth(t *testing.T) {
 		g, call, pending, root := wrappedRound(t, w, rules, argv)
 		call = multiRound(call)
 
-		answer := map[string]any{"remember": true}
+		answer := map[string]any{"remember": rememberProject}
 		if rule != "" {
 			answer["rule"] = strings.ReplaceAll(rule, "WRAP", w.Wrap)
 		}
@@ -185,7 +185,7 @@ func TestCredentialAndWrapperRefusalsOfferOnlyEditsThatPassBoth(t *testing.T) {
 		}
 
 		note := ruleDescriptionOf(t, second.Pending, "approval-1")
-		for _, want := range []string{"credential at token", "Uncheck remember", "write the rule by hand", "a trimmed rule is refused too"} {
+		for _, want := range []string{"credential at token", "Set remember to no", "write the rule by hand", "a trimmed rule is refused too"} {
 			if !strings.Contains(note, want) {
 				t.Errorf("note lacks %q:\n%s", want, note)
 			}
@@ -214,14 +214,14 @@ func TestMismatchOnAWrapperHeadFirstTokenOffersNoTrimOrBox(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[nice, hi]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[nice, hi]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
 
 	note := ruleDescriptionOf(t, second.Pending, "approval-1")
-	if !strings.Contains(note, "does not match the command") || !strings.Contains(note, "respelling the first token and unchecking remember") {
+	if !strings.Contains(note, "does not match the command") || !strings.Contains(note, "respelling the first token and setting remember to no") {
 		t.Errorf("note should be exact-only:\n%s", note)
 	}
 	for _, bad := range []string{"trimming it to a leading part", "ticking allow extra arguments"} {
@@ -240,7 +240,7 @@ func TestMismatchNoteRedactsACredentialInTheCommand(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
@@ -261,7 +261,7 @@ func TestUnparseableFieldWithABareTokenDoesNotEchoItsStart(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": secretToken}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": secretToken}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
@@ -278,7 +278,7 @@ func TestLegacyWarningForABareTokenFieldDoesNotEchoItsStart(t *testing.T) {
 
 	g := newTestGateAt(t, t.TempDir(), "version: 1\n", false)
 
-	script := &editScript{answers: []*mcpsdk.ElicitResult{accept(map[string]any{"remember": true, "rule": secretToken})}}
+	script := &editScript{answers: []*mcpsdk.ElicitResult{accept(map[string]any{"remember": rememberProject, "rule": secretToken})}}
 	cs := connectGate(t, g, protocolLegacy, script.handle)
 
 	out, refusal, err := callGated(t, cs, "cg_run", map[string]any{"command": []string{"echo", "hi"}})
@@ -301,7 +301,7 @@ func TestUnparseableFieldDoesNotEchoACredential(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": secretHeader}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": secretHeader}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
@@ -327,8 +327,8 @@ func TestEndToEndCredentialRememberOnANewClient(t *testing.T) {
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true}),
-		accept(map[string]any{"remember": false}),
+		accept(map[string]any{"remember": rememberProject}),
+		accept(map[string]any{"remember": rememberNo}),
 	}}
 	cs := connectGate(t, g, protocolMultiRoundTrip, script.handle)
 
@@ -340,7 +340,7 @@ func TestEndToEndCredentialRememberOnANewClient(t *testing.T) {
 		t.Errorf("exit_code = %v, want 0", out["exit_code"])
 	}
 	if warning, has := out["remember_warning"]; has {
-		t.Errorf("remember_warning = %v, want none after remember was unchecked", warning)
+		t.Errorf("remember_warning = %v, want none after remember was set to no", warning)
 	}
 
 	if len(script.shown) != 2 || !strings.Contains(script.schemas[1], "credential at token 3") {
@@ -361,7 +361,7 @@ func TestEndToEndCredentialRememberOnAnOldClient(t *testing.T) {
 	root := t.TempDir()
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
-	script := &editScript{answers: []*mcpsdk.ElicitResult{accept(map[string]any{"remember": true})}}
+	script := &editScript{answers: []*mcpsdk.ElicitResult{accept(map[string]any{"remember": rememberProject})}}
 	cs := connectGate(t, g, protocolLegacy, script.handle)
 
 	out, refusal, err := callGated(t, cs, "cg_run", map[string]any{"command": []string{"echo", "hi", secretToken}})
@@ -373,7 +373,7 @@ func TestEndToEndCredentialRememberOnAnOldClient(t *testing.T) {
 	}
 
 	warning, _ := out["remember_warning"].(string)
-	for _, want := range []string{"skipping remember", "credential at token 3", "Uncheck remember"} {
+	for _, want := range []string{"skipping remember", "credential at token 3", "Set remember to no"} {
 		if !strings.Contains(warning, want) {
 			t.Errorf("remember_warning lacks %q: %q", want, warning)
 		}
@@ -398,7 +398,7 @@ func TestSecondRoundDescriptionNamesTheCredentialOnce(t *testing.T) {
 	call := multiRound(testCall([]string{"echo", "hi", secretToken}))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true})}))
+	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -411,7 +411,7 @@ func TestSecondRoundDescriptionNamesTheCredentialOnce(t *testing.T) {
 	root := g.store.Project.Path
 	want := "The rule holds what looks like a credential at token 3, so nothing was saved. " +
 		"The project file may be committed, and a pushed secret cannot be recalled. " +
-		"Uncheck remember, or write the rule by hand in " + root + ". " +
+		"Set remember to no, or write the rule by hand in " + root + ". " +
 		"Or trim the rule to the tokens before token 3. A trim allows any command that starts with those tokens, so it widens the rule. " +
 		"The field holds the edit that failed. " +
 		"An exact rule fixes every argument, and its first token decides which programs it covers. " +

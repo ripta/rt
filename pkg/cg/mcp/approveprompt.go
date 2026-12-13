@@ -22,6 +22,12 @@ const (
 	divergeOverwrite   = "overwrite"
 	divergeSkip        = "skip"
 
+	// The wire values of the remember field. Anything else, including a boolean from a client that
+	// still speaks the old checkbox, reads as rememberNo.
+	rememberNo         = "no"
+	rememberForSession = "session"
+	rememberProject    = "project"
+
 	// maxDiffLines bounds how tall the divergence body may grow. The elicitation
 	// dialog does not scroll, so a taller body pushes the approval buttons off
 	// screen; past this many lines the body collapses to changed lines, then to a
@@ -167,6 +173,13 @@ type formSpec struct {
 	Note       string
 	Path       string
 
+	// Session says the form offers the session choice. It is set only when a well-formed marker names
+	// the session, so a user never picks a choice that would never apply.
+	Session bool
+
+	// Remember is the choice the form shows selected. The zero value is no.
+	Remember rememberScope
+
 	// NoteNamesCredential is set when Note already says where the credential is, so the
 	// description does not repeat it.
 	NoteNamesCredential bool
@@ -174,7 +187,7 @@ type formSpec struct {
 
 // approvalSchema builds the elicitation form: an editable rule field pre-filled
 // with the suggested rule as a YAML flow sequence, an allow-extra-arguments box, and a remember
-// checkbox. spec.Path is the project rules file the remembered rule is saved to.
+// choice. spec.Path is the project rules file the remembered rule is saved to.
 //
 // The field's title names no rule kind, because the kind follows from the edit. The message has
 // room for the command and nothing else, because the client shows only its first
@@ -205,12 +218,7 @@ func approvalSchema(spec formSpec) *jsonschema.Schema {
 				Description: ruleDescription(spec),
 				Default:     ruleDefault,
 			},
-			"remember": {
-				Type:        "boolean",
-				Title:       "Remember this rule",
-				Description: fmt.Sprintf("save an allow rule to %s so it is not asked again", spec.Path),
-				Default:     json.RawMessage("false"),
-			},
+			"remember": rememberSchema(spec),
 		},
 		PropertyOrder: []string{"rule", "remember"},
 	}
@@ -228,6 +236,40 @@ func approvalSchema(spec formSpec) *jsonschema.Schema {
 	schema.PropertyOrder = []string{"rule", extraArgsField, "remember"}
 
 	return schema
+}
+
+// rememberSchema builds the remember choice. The session option is listed only when the form offers
+// it. The default is a choice the form lists, so a default of session never shows on a form without
+// it.
+func rememberSchema(spec formSpec) *jsonschema.Schema {
+	option := func(value, title string) *jsonschema.Schema {
+		var c any = value
+
+		return &jsonschema.Schema{Const: &c, Title: title}
+	}
+
+	options := []*jsonschema.Schema{option(rememberNo, "No, allow once")}
+	description := fmt.Sprintf("remember an allow rule so it is not asked again. Project saves it to %s", spec.Path)
+
+	chosen := spec.Remember
+	if spec.Session {
+		options = append(options, option(rememberForSession, "For this Claude Code session"))
+		description += ". Session keeps it in memory until /clear or until cg mcp exits"
+	} else if chosen == scopeSession {
+		chosen = scopeNo
+	}
+
+	options = append(options, option(rememberProject, "Save to the project rules file"))
+
+	def, _ := json.Marshal(chosen.wire())
+
+	return &jsonschema.Schema{
+		Type:        "string",
+		Title:       "Remember this rule",
+		Description: description,
+		Default:     def,
+		OneOf:       options,
+	}
 }
 
 // extraArgsField is the name of the allow-extra-arguments box.
@@ -274,9 +316,9 @@ func ruleDescription(spec formSpec) string {
 // divergenceMessage renders the trailing form's body describing how the project
 // file as loaded differs from its current on-disk content. path is the project
 // rules file the change describes. The choice covers every rule remembered in
-// the round and does nothing when no approval form has remember checked.
+// the round that saves to the project file, and does nothing for any other.
 func divergenceMessage(snapshot, current []byte, path string) string {
-	return fmt.Sprintf("%s changed on disk since it was loaded. How should remembered rules be saved? This applies to every approval above that has remember checked.\n\n%s", path, renderDivergence(snapshot, current))
+	return fmt.Sprintf("%s changed on disk since it was loaded. How should remembered rules be saved? This applies only to approvals above set to save to the project file.\n\n%s", path, renderDivergence(snapshot, current))
 }
 
 // renderDivergence renders a compact view of the change between the loaded
@@ -366,17 +408,69 @@ func divergenceSchema() map[string]any {
 			"oneOf": []any{
 				map[string]any{"const": divergeReloadMerge, "title": "Reload and merge (keep disk changes, add the rules)"},
 				map[string]any{"const": divergeOverwrite, "title": "Overwrite (drop disk changes)"},
-				map[string]any{"const": divergeSkip, "title": "Skip (do not save the rules)"},
+				map[string]any{"const": divergeSkip, "title": "Skip (do not save the rules to the file)"},
 			},
 		},
 	}, "choice")
 }
 
-// remember reports whether the remember checkbox was checked. An unedited or
-// absent field is treated as unchecked.
-func remember(content map[string]any) bool {
-	v, ok := content["remember"].(bool)
-	return ok && v
+// rememberScope is where an approved rule is kept.
+type rememberScope int
+
+const (
+	scopeNo rememberScope = iota
+	scopeSession
+	scopeProject
+)
+
+func (s rememberScope) wire() string {
+	switch s {
+	case scopeSession:
+		return rememberForSession
+	case scopeProject:
+		return rememberProject
+	default:
+		return rememberNo
+	}
+}
+
+// maxShownAnswer caps how much of an unrecognized answer a warning quotes.
+const maxShownAnswer = 40
+
+// rememberAnswer reads the remember field. It is the only reader of that field. An absent or
+// unrecognized value means no, so no answer ever widens what is saved. A session answer counts only
+// when the form offered it, because a client may send a value its schema did not list.
+//
+// The second value is a warning. It is set when the field is present and means nothing, such as a
+// boolean from a client built for the old checkbox, and when a session answer arrives on a form that
+// did not offer it. An absent field gives none.
+func rememberAnswer(content map[string]any, offered bool) (rememberScope, string) {
+	raw, present := content["remember"]
+	if !present || raw == nil {
+		return scopeNo, ""
+	}
+
+	if v, ok := raw.(string); ok {
+		switch v {
+		case rememberNo:
+			return scopeNo, ""
+		case rememberProject:
+			return scopeProject, ""
+		case rememberForSession:
+			if offered {
+				return scopeSession, ""
+			}
+
+			return scopeNo, "skipping remember: this approval did not offer a session choice, so the answer \"session\" was not remembered for the session"
+		}
+	}
+
+	shown := fmt.Sprintf("%v", raw)
+	if r := []rune(shown); len(r) > maxShownAnswer {
+		shown = string(r[:maxShownAnswer]) + "…"
+	}
+
+	return scopeNo, fmt.Sprintf("skipping remember: the answer %q is not no, session, or project, so nothing was remembered", shown)
 }
 
 // choice returns the string value of a form field, or empty when absent.

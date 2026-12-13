@@ -95,7 +95,7 @@ var roundTests = []roundTest{
 		Name:    "accept without remember writes nothing",
 		Project: "",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": false})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})},
 
 		WantForms: 1,
 	},
@@ -121,7 +121,7 @@ var roundTests = []roundTest{
 		Name:    "remember writes a trimmed field as a prefix rule",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"})},
 
 		WantForms:  1,
 		WantFile:   []string{"prefix: [echo]"},
@@ -131,7 +131,7 @@ var roundTests = []roundTest{
 		Name:    "remember writes a blank field as the full command, exact",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})},
 
 		WantForms:  1,
 		WantFile:   []string{"exact: [", ", hi]"},
@@ -141,7 +141,7 @@ var roundTests = []roundTest{
 		Name:    "remember writes a blank field as a prefix rule with the box ticked",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "allow_extra_args": true})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "allow_extra_args": true})},
 
 		WantForms:  1,
 		WantFile:   []string{"prefix: [", ", hi]"},
@@ -151,7 +151,7 @@ var roundTests = []roundTest{
 		Name:    "a trimmed field saves a prefix rule whatever the box says",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]", "allow_extra_args": false})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]", "allow_extra_args": false})},
 
 		WantForms: 1,
 		WantFile:  []string{"prefix: [echo]"},
@@ -160,7 +160,7 @@ var roundTests = []roundTest{
 		Name:    "a rule that misses the command runs it and skips the remember with a warning",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"})},
 
 		WantForms:   1,
 		WantWarning: "does not match the command `echo hi`",
@@ -170,7 +170,7 @@ var roundTests = []roundTest{
 		Name:    "a rule longer than the command misses it",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, hi, there]"})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi, there]"})},
 
 		WantForms:   1,
 		WantWarning: "does not match the command",
@@ -181,7 +181,7 @@ var roundTests = []roundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 			"approval-2": decline(),
 		},
 
@@ -194,7 +194,7 @@ var roundTests = []roundTest{
 		Name:    "remember keeps an edited rule",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, hi]"})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"})},
 
 		WantForms: 1,
 		WantFile:  []string{"exact: [echo, hi]"},
@@ -203,7 +203,7 @@ var roundTests = []roundTest{
 		Name:    "a bad rule field runs the command and writes nothing",
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi},
-		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "not a list"})},
+		Answers: mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "not a list"})},
 
 		WantForms:   1,
 		WantWarning: "rule must be a YAML list",
@@ -233,7 +233,7 @@ var roundTests = []roundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeReloadMerge}),
 		},
 
@@ -247,7 +247,7 @@ var roundTests = []roundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 		},
 
@@ -262,7 +262,7 @@ var roundTests = []roundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeSkip}),
 		},
 
@@ -277,7 +277,7 @@ var roundTests = []roundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": decline(),
 		},
 
@@ -290,7 +290,7 @@ var roundTests = []roundTest{
 		Project:   baseRules,
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
-		Answers:   mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"})},
+		Answers:   mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"})},
 
 		WantForms:   1,
 		WantDiverge: true,
@@ -303,7 +303,7 @@ var roundTests = []roundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": false}),
+			"approval-1": accept(map[string]any{"remember": rememberNo}),
 			"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 		},
 
@@ -317,7 +317,7 @@ var roundTests = []roundTest{
 		Project:    baseRules,
 		EditSecond: editRules,
 		Argvs:      [][]string{echoHi},
-		Answers:    mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"})},
+		Answers:    mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"})},
 
 		WantForms:   1,
 		WantWarning: "changed on disk since the approval was requested",
@@ -331,7 +331,7 @@ var roundTests = []roundTest{
 		EditSecond: editRules + "  - prefix: [yarn]\n",
 		Argvs:      [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 		},
 
@@ -346,8 +346,8 @@ var roundTests = []roundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-			"approval-2": accept(map[string]any{"remember": true, "rule": "[printf]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf]"}),
 		},
 
 		WantForms: 2,
@@ -358,7 +358,7 @@ var roundTests = []roundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"approval-2": decline(),
 		},
 
@@ -383,7 +383,7 @@ var roundTests = []roundTest{
 		Project:      "version: 1\n",
 		AllowBetween: []string{"echo", "hi"},
 		Argvs:        [][]string{echoHi},
-		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"})},
+		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"})},
 
 		WantForms: 1,
 		WantFile:  []string{"prefix: [echo, hi]", "prefix: [echo]"},
@@ -412,7 +412,7 @@ var roundTests = []roundTest{
 		Project:      "version: 1\n",
 		AllowBetween: []string{"echo", "hi"},
 		Argvs:        [][]string{echoHi},
-		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "not a list"})},
+		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "not a list"})},
 
 		WantForms:   1,
 		WantWarning: "rule must be a YAML list",
@@ -422,7 +422,7 @@ var roundTests = []roundTest{
 		Project:      "version: 1\n",
 		AllowBetween: []string{"printf"},
 		Argvs:        [][]string{echoHi},
-		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"})},
+		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"})},
 
 		WantForms: 1,
 		WantFile:  []string{"prefix: [printf]", "prefix: [echo]"},
@@ -434,7 +434,7 @@ var roundTests = []roundTest{
 		AllowBetween: []string{"printf"},
 		Argvs:        [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 		},
 
@@ -450,7 +450,7 @@ var roundTests = []roundTest{
 		AllowBetween: []string{"echo", "hi"},
 		Argvs:        [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 			"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 		},
 
@@ -465,8 +465,8 @@ var roundTests = []roundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-			"approval-2": accept(map[string]any{"remember": true, "rule": "not a list"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "not a list"}),
 		},
 
 		WantForms:   2,
@@ -479,7 +479,7 @@ var roundTests = []roundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-2": accept(map[string]any{"remember": true, "rule": "[printf]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf]"}),
 		},
 
 		WantForms: 2,
@@ -492,8 +492,8 @@ var roundTests = []roundTest{
 		EditSecond: editRules,
 		Argvs:      [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-			"approval-2": accept(map[string]any{"remember": true, "rule": "not a list"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "not a list"}),
 		},
 
 		WantForms:   2,
@@ -507,7 +507,7 @@ var roundTests = []roundTest{
 		EditSecond: editRules,
 		Argvs:      [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-2": accept(map[string]any{"remember": true, "rule": "[printf]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf]"}),
 		},
 
 		WantForms:      2,
@@ -627,7 +627,7 @@ func TestApprovalRoundRememberedRuleGoesLive(t *testing.T) {
 	}
 
 	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, hi]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
 	}))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -1026,7 +1026,7 @@ func TestApprovalRoundRememberOnChunksWritesOneRule(t *testing.T) {
 		t.Fatalf("forms = %d, want 2", got)
 	}
 
-	remembered := accept(map[string]any{"remember": true, "rule": "[echo, a]"})
+	remembered := accept(map[string]any{"remember": rememberProject, "rule": "[echo, a]"})
 	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": remembered, "approval-2": remembered}))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -1111,7 +1111,7 @@ func TestApprovalRoundUnreadableFirstReadSkipsRemember(t *testing.T) {
 	writeProject(t, root, editRules)
 
 	second, err := g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 	}))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -1163,8 +1163,8 @@ func TestApprovalRoundStaleResolutionRefusesWholeAndPersistsNothing(t *testing.T
 	}
 
 	moved := retryCall(call, first.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-		"approval-2": accept(map[string]any{"remember": true, "rule": "[printf, x]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, x]"}),
 	})
 	moved.Resolutions = slices.Clone(call.Resolutions)
 	moved.Resolutions[2] = &model.Resolution{Argv: call.Argvs[2], Resolved: "/elsewhere/printf", Canonical: "/elsewhere/printf"}

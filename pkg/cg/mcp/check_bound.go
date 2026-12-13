@@ -77,6 +77,7 @@ func (v *checkVerdict) cut() {
 
 	v.Refusal = clipTo(v.Refusal, maxCheckMessage)
 	v.SandboxSkipped = clipTo(v.SandboxSkipped, maxCheckMessage)
+	v.SessionLayer = clipTo(v.SessionLayer, maxCheckMessage)
 
 	pins := capVerdictList(o, "pinned_inner", v.PinnedInner)
 	v.PinnedInner = make([]checkPin, len(pins))

@@ -69,7 +69,7 @@ func TestRunManyBatchesOneHundredCommandsInOneRound(t *testing.T) {
 			answers := make(map[string]*mcpsdk.ElicitResult, maxPoolCommands)
 			for i := range names {
 				names[i] = fmt.Sprintf("c%03d", i)
-				answers["echo "+names[i]] = accept(map[string]any{"remember": false})
+				answers["echo "+names[i]] = accept(map[string]any{"remember": rememberNo})
 			}
 
 			g := newTestGate(t, "version: 1\n", false)
@@ -196,7 +196,7 @@ func TestApprovalPositionText(t *testing.T) {
 
 				script := &commandScript{Answers: map[string]*mcpsdk.ElicitResult{}}
 				for _, command := range test.Approved {
-					script.Answers[command] = accept(map[string]any{"remember": false})
+					script.Answers[command] = accept(map[string]any{"remember": rememberNo})
 				}
 
 				cs := connectGate(t, g, version, script.handle)
@@ -246,9 +246,9 @@ var poolDeclineTests = []poolDeclineTest{
 	{
 		Name: "one decline refuses the pool with the single wording",
 		Answers: map[string]*mcpsdk.ElicitResult{
-			"echo a":   accept(map[string]any{"remember": false}),
+			"echo a":   accept(map[string]any{"remember": rememberNo}),
 			"printf b": decline(),
-			"true c":   accept(map[string]any{"remember": false}),
+			"true c":   accept(map[string]any{"remember": rememberNo}),
 		},
 		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b\n" +
 			`cg-refusal: {"version":1,"reason":"declined","argv":["printf","b"],"argvs":[["printf","b"]]}`,
@@ -257,7 +257,7 @@ var poolDeclineTests = []poolDeclineTest{
 		Name: "several declines name every command in command order",
 		Answers: map[string]*mcpsdk.ElicitResult{
 			"echo a":   decline(),
-			"printf b": accept(map[string]any{"remember": false}),
+			"printf b": accept(map[string]any{"remember": rememberNo}),
 			"true c":   cancel(),
 		},
 		WantRefusal: "cg_run_many refused: 2 commands were declined at the approval prompt\n  echo a\n  true c\n" +
@@ -266,9 +266,9 @@ var poolDeclineTests = []poolDeclineTest{
 	{
 		Name: "an accepted remember is persisted despite a decline",
 		Answers: map[string]*mcpsdk.ElicitResult{
-			"echo a":   accept(map[string]any{"remember": true, "rule": "[echo, a]"}),
+			"echo a":   accept(map[string]any{"remember": rememberProject, "rule": "[echo, a]"}),
 			"printf b": decline(),
-			"true c":   accept(map[string]any{"remember": false}),
+			"true c":   accept(map[string]any{"remember": rememberNo}),
 		},
 		WantRefusal: "cg_run_many refused: command was declined at the approval prompt\n  printf b\n" +
 			`cg-refusal: {"version":1,"reason":"declined","argv":["printf","b"],"argvs":[["printf","b"]]}`,
@@ -325,7 +325,7 @@ func TestRunManyDeclineCarriesRememberWarning(t *testing.T) {
 
 			script := &commandScript{
 				Answers: map[string]*mcpsdk.ElicitResult{
-					"echo a":   accept(map[string]any{"remember": true, "rule": "[echo, a]"}),
+					"echo a":   accept(map[string]any{"remember": rememberProject, "rule": "[echo, a]"}),
 					"printf b": decline(),
 				},
 			}
@@ -422,7 +422,7 @@ func TestApprovalRetryMustRepeatTheCall(t *testing.T) {
 
 			answers := mcpsdk.InputResponseMap{}
 			for id := range first.InputRequests {
-				answers[id] = accept(map[string]any{"remember": false})
+				answers[id] = accept(map[string]any{"remember": rememberNo})
 			}
 
 			retry, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{

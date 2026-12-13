@@ -29,6 +29,10 @@ type gate struct {
 	// help topic in refusals that ask for a rule edit. Empty means a standalone cg.
 	invocation string
 
+	// session holds the rules remembered for the current Claude Code session. A nil layer holds
+	// none, so a gate built as a literal has no session layer.
+	session *sessionLayer
+
 	pendingOnce sync.Once
 	pendingApps *pendingStore
 }
@@ -239,9 +243,18 @@ func (g *gate) checkCall(call approvalCall) (gateOutcome, error) {
 	// the commands are judged again against the rules as they stand after the answers.
 	p := g.livePolicy()
 
-	_, _, verdicts, plans, err := g.evaluateAll(p, call)
+	again, _, verdicts, plans, err := g.evaluateAll(p, call)
 	if err != nil {
 		return gateOutcome{}, err
+	}
+
+	// A session rule can vanish between the two reads, such as on a signal. A command the first
+	// read allowed and this one prompts for was not in the form, so it never had an answer.
+	for _, i := range again {
+		if !slices.Contains(d.Needs, i) {
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: `%s` is no longer allowed, because a session rule it relied on ended; %s",
+				call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
+		}
 	}
 
 	permitted, err := g.permitted(p, call, verdicts, plans, outcome.NestedApproved)
@@ -264,9 +277,63 @@ type policy struct {
 	restart bool
 }
 
-// livePolicy is the rules the server holds now, remembered rules included.
+// livePolicy is the rules the server holds now, remembered rules included. The session layer is
+// composed in per call from one read of the marker, so one call judges against one snapshot.
 func (g *gate) livePolicy() policy {
-	return policy{rules: g.store.Ruleset(), projectPath: g.store.Project.Path}
+	rules := g.store.Ruleset().WithSessionAllows(g.sessionView().allows())
+
+	return policy{rules: rules, projectPath: g.store.Project.Path}
+}
+
+// sessionView reads the session layer once. A gate with no layer sees an unusable one.
+func (g *gate) sessionView() sessionView {
+	if g == nil {
+		return unusableView(reasonNoReader, 0)
+	}
+
+	return g.session.observe()
+}
+
+// rememberSession holds exact and prefix allow rules for the current session. formEpoch is the epoch
+// of the form the user answered. Each rule is built and checked outside the layer's lock, and one call
+// adds them all, so one round reads the marker once. Nothing is written to any file.
+//
+// It returns one warning per rule that was not held. A rule the store refuses does not stop the
+// others. A refusal of the whole batch, such as a session that ended, names every rule.
+func (g *gate) rememberSession(formEpoch uint64, rules []rememberRule) []string {
+	var warnings []string
+	var built []sessionRule
+	var held []rememberRule
+
+	for _, r := range rules {
+		rule, err := g.store.SessionAllow(r.Kind, r.Tokens)
+		if err != nil {
+			warnings = append(warnings, sessionSkip(r, err))
+
+			continue
+		}
+
+		built = append(built, sessionRule{Kind: r.Kind, Tokens: slices.Clone(r.Tokens), Rule: rule})
+		held = append(held, r)
+	}
+
+	if len(built) == 0 {
+		return warnings
+	}
+
+	if _, err := g.session.remember(formEpoch, built...); err != nil {
+		for _, r := range held {
+			warnings = append(warnings, sessionSkip(r, err))
+		}
+	}
+
+	return warnings
+}
+
+// sessionSkip words a session remember that was not held. It names the rule with credential-shaped
+// tokens redacted, since the note reaches the agent.
+func sessionSkip(rule rememberRule, err error) string {
+	return fmt.Sprintf("skipping remember: rule %s was not remembered for the session: %v", renderFlowSeq(approve.RedactCredentials(rule.Tokens)), err)
 }
 
 // decisionKind is what the gate does with a call, before it asks or runs anything.
@@ -575,7 +642,7 @@ func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sa
 		return v, plan, err
 	}
 	if len(v.BadEnvs) > 0 {
-		return v, sandboxPlan{}, refuse(reasonUnsafeEnv, call, envRefusalError(call.Tool, v, p.projectPath, g.rulesHelp()), i)
+		return v, sandboxPlan{}, refuse(reasonUnsafeEnv, call, envRefusalError(call.Tool, v, call.Env, p.projectPath, g.rulesHelp()), i)
 	}
 
 	return v, sandboxPlan{}, refuse(refusalReasonOf(v), call, refusalError(call.Tool, v), i)
@@ -603,7 +670,7 @@ func refusalReasonOf(v approve.Verdict) refusalReason {
 func refusalError(tool string, v approve.Verdict) error {
 	if refusalStep(v) == approve.StepTieRefusal {
 		return fmt.Errorf("%s refused: %s matches equally specific allow rules that disagree: %s",
-			tool, refusedName(v), ruleLabels("allow", v.Deciding))
+			tool, refusedName(v), layeredRuleLabels("allow", v.Deciding))
 	}
 
 	kind := "deny"
@@ -664,13 +731,57 @@ func ruleLabels(list string, rules []*approve.Rule) string {
 	return strings.Join(parts, ", ")
 }
 
+// layeredRuleLabel names a rule with the list it came from and the layer that holds it. A tie
+// refusal needs the layer, since two tied rules can print alike while one is for this session only.
+func layeredRuleLabel(list string, rule *approve.Rule) string {
+	if rule == nil {
+		return ruleLabel(list, rule)
+	}
+
+	return fmt.Sprintf("%s (%s)", ruleLabel(list, rule), rule.Layer())
+}
+
+// layeredRuleLabels names several rules, each with its layer.
+func layeredRuleLabels(list string, rules []*approve.Rule) string {
+	parts := make([]string, len(rules))
+	for i, rule := range rules {
+		parts[i] = layeredRuleLabel(list, rule)
+	}
+
+	return strings.Join(parts, ", ")
+}
+
 // envRefusalError builds the error for a DecisionRefuse produced by the
 // dangerous-env gate rather than a deny or restrict rule. A matched allow rule
 // (Rule non-nil) points at permit_unsafe_envs; an unmatched command (Rule nil)
 // has no rule to carry an exemption, so the message points at the project file instead.
 // Behind a wrapper rule, the message names the layer and the rule that lacked the permit.
-func envRefusalError(tool string, v approve.Verdict, projectPath, rulesHelp string) error {
+//
+// Several equally specific rules can decide together. One that lacks the permit refuses the call,
+// so the message names every one of them with its layer and says which lack it. A session rule and
+// a file rule can both match, and naming only one would leave the other unfound.
+func envRefusalError(tool string, v approve.Verdict, env map[string]string, projectPath, rulesHelp string) error {
 	bad := strings.Join(v.BadEnvs, ", ")
+	if len(v.Deciding) > 1 && v.Rule != nil {
+		var lacking []string
+
+		for _, rule := range v.Deciding {
+			if len(rule.DisallowedEnvs(env)) > 0 {
+				lacking = append(lacking, layeredRuleLabel("allow", rule))
+			}
+		}
+
+		if len(lacking) > 0 {
+			verb, target := "lack a permit", "each rule that lacks it"
+			if len(lacking) == 1 {
+				verb, target = "lacks a permit", "that rule"
+			}
+
+			return fmt.Errorf("%s refused: env override sets %s, and %s matches %d equally specific allow rules: %s; %s %s; list them under permit_unsafe_envs on %s to allow; run `%s` for the rule syntax",
+				tool, bad, refusedName(v), len(v.Deciding), layeredRuleLabels("allow", v.Deciding), strings.Join(lacking, ", "), verb, target, rulesHelp)
+		}
+	}
+
 	if layer, ok := refusingLayer(v); ok && v.Rule != nil {
 		return fmt.Errorf("%s refused: env override sets %s, which %s on %s does not permit; list them under permit_unsafe_envs to allow; run `%s` for the rule syntax", tool, bad, ruleLabel("allow", v.Rule), layerName(layer), rulesHelp)
 	}

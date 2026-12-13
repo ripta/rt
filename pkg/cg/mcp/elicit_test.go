@@ -175,7 +175,7 @@ func TestElicitProbeApprovalForm(t *testing.T) {
 		schemas = append(schemas, string(raw))
 		mu.Unlock()
 
-		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"remember": false}}, nil
+		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"remember": rememberNo}}, nil
 	}
 
 	params := &mcpsdk.CallToolParams{Name: "cg_elicit_test", Arguments: map[string]any{"case": approvalFormCase, "commands": 4, "requests": 1}}
@@ -224,7 +224,7 @@ func TestElicitProbeApprovalFormWideVariants(t *testing.T) {
 		message = req.Params.Message
 		mu.Unlock()
 
-		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"remember": false}}, nil
+		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"remember": rememberNo}}, nil
 	}
 
 	t.Run("wide command", func(t *testing.T) {

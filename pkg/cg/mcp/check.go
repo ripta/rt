@@ -75,6 +75,10 @@ type checkVerdict struct {
 	PinnedInner    []checkPin `json:"pinned_inner,omitempty"`
 	NotShown       []string   `json:"not_shown,omitempty"`
 
+	// SessionLayer is set on a live verdict that a session rule is behind. It names the rule's
+	// lifetime. The comparison with the restart verdict never reads it.
+	SessionLayer string `json:"session_layer,omitempty"`
+
 	approve.VerdictInfo
 
 	Sandbox *approve.SandboxInfo `json:"sandbox,omitempty"`
@@ -190,8 +194,8 @@ func registerCheck(s *mcpsdk.Server, g *gate, origin runOrigin) {
 
 func checkDescription(rulesHelp string) string {
 	return "Check what cg_run decides for commands, without running them or writing any file. Each command gets two verdicts. " +
-		"live is what cg_run decides now, from the rules this server loaded at start plus any rule remembered since. " +
-		"restart is what a freshly started server would decide, from the rules files on disk or from the candidate. " +
+		"live is what cg_run decides now, from the rules this server loaded at start plus any rule remembered since, session rules included. A live verdict that a session rule is behind carries session_layer. " +
+		"restart is what a freshly started server would decide, from the rules files on disk or from the candidate. It holds no session rule. " +
 		"Rule edits apply only after the server restarts or the client reconnects, so a command whose verdicts differ needs a restart before the restart verdict holds. " +
 		"candidate is the text of a project rules file that is not saved yet. It replaces only the project file in the restart verdict, and the global file and the built-in denies are read as a fresh server reads them. " +
 		"A candidate or a file that would not load returns its issues and no restart verdict. The restart verdict compiles sandbox profiles as a fresh server does. " +
@@ -233,6 +237,7 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 	}
 
 	differing := 0
+	fromSession := false
 
 	for i, argv := range in.Commands {
 		resolved, _ := model.ResolveCommand(argv, in.Cwd)
@@ -261,6 +266,8 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 
 		if cmd.Differs {
 			differing++
+
+			fromSession = fromSession || cmd.Live.SessionLayer != ""
 		}
 
 		// The comparison is done, so the verdicts can be cut. Cutting here keeps one command's
@@ -278,6 +285,10 @@ func handleCheck(ctx context.Context, g *gate, origin runOrigin, caps checkCaps,
 		out.RestartRequired = fmt.Sprintf("The restart verdict differs from the live verdict for %d of %d commands. "+
 			"The server loaded its rules at start, so the restart verdict applies only after the server restarts or the client reconnects. Until then cg_run keeps the live verdict.",
 			differing, len(in.Commands))
+
+		if fromSession {
+			out.RestartRequired += " Some of the differences come from session rules, which a restart drops."
+		}
 	}
 
 	if origin.Supervisor != nil {
@@ -363,7 +374,32 @@ func (g *gate) wholeVerdict(p policy, call approvalCall, scope string) checkVerd
 	})
 	v.VerdictInfo, v.Sandbox = info, sandbox
 
+	if !p.restart && sessionBehind(d.Verdicts[0]) {
+		v.SessionLayer = sessionLayerNote
+	}
+
 	return v
+}
+
+// sessionLayerNote is the one sentence a live verdict carries when a session rule is behind it.
+const sessionLayerNote = "A session rule is behind this verdict. It ends on /clear, on a restart, and on a client reconnect."
+
+// sessionBehind reports whether any rule behind a verdict is a session rule: the deciding rules, and
+// the rules of every layer of the chain.
+func sessionBehind(v approve.Verdict) bool {
+	isSession := func(r *approve.Rule) bool { return r != nil && r.Layer() == approve.SessionLayerLabel }
+
+	if isSession(v.Rule) || slices.ContainsFunc(v.Deciding, isSession) {
+		return true
+	}
+
+	for _, l := range v.Chain {
+		if isSession(l.Rule) || slices.ContainsFunc(l.Candidates, isSession) || slices.ContainsFunc(l.Wrappers, isSession) {
+			return true
+		}
+	}
+
+	return false
 }
 
 // pinsOf lists the inner pins of a one-command outcome, in chain order.

@@ -2,6 +2,7 @@ exec cg help rules
 stdout 'approval rules that `cg mcp` applies'
 stdout 'The most specific rule decides'
 stdout 'Sandboxes'
+stdout 'Remembering for the Claude Code session'
 stdout 'cg rule add'
 stdout 'cg-refusal:'
 ! stdout 'cg-rules'

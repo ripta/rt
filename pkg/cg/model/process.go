@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"syscall"
+	"time"
 )
 
 // ErrProcessGone reports that a pid names no process.
@@ -19,11 +20,38 @@ var errProcessLookupUnsupported = errors.New("process lookup is not supported on
 
 // processInfo is what cg needs to know about another process to decide whether it owns it.
 type processInfo struct {
-	Ppid int
-	Argv []string
+	Ppid  int
+	Argv  []string
+	Start time.Time
 }
 
-// lookupProcess reads pid's parent and argv. A pid that names no process surfaces as
+// Process is a snapshot of another process: its parent, its start time, and its argv. The start
+// time tells a live process from a later one that reused its pid. Argv is nil when the platform
+// would not give it up, such as for another user's process.
+type Process struct {
+	Pid     int
+	Ppid    int
+	Started time.Time
+	Argv    []string
+}
+
+// LookupProcess reads one process. A pid that names no process surfaces as ErrProcessGone.
+func LookupProcess(pid int) (Process, error) {
+	info, err := lookupProcess(pid)
+	if err != nil {
+		return Process{}, err
+	}
+
+	return Process{Pid: pid, Ppid: info.Ppid, Started: info.Start, Argv: info.Argv}, nil
+}
+
+// ListProcesses reads every process that the platform lets the caller see. A process that exits
+// while the table is read is left out.
+func ListProcesses() ([]Process, error) {
+	return listProcesses()
+}
+
+// lookupProcess reads pid's parent, argv, and start time. A pid that names no process surfaces as
 // ErrProcessGone.
 func lookupProcess(pid int) (processInfo, error) {
 	if pid <= 0 {

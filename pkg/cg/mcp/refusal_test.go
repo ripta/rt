@@ -328,7 +328,7 @@ func TestGateRefusalCodes(t *testing.T) {
 
 		clock.Advance(pendingTTL)
 
-		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": false})}))
+		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}))
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -361,7 +361,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		call := testCall(echoHi, []string{"printf", "x"})
 		pending := firstRound(t, allowing, call)
 
-		_, err := strict.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": false})}))
+		_, err := strict.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}))
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -397,14 +397,14 @@ func TestGateRefusalCodes(t *testing.T) {
 
 		second, err := allowing.check(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": decline(),
-			"approval-2": accept(map[string]any{"remember": true, "rule": "[printf, y]"}),
+			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]"}),
 		}))
 		if err != nil || second.Pending == nil {
 			t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 		}
 
 		_, err = strict.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-			"approval-2": accept(map[string]any{"remember": false}),
+			"approval-2": accept(map[string]any{"remember": rememberNo}),
 		}))
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
@@ -468,7 +468,7 @@ func TestPoolDeclinesNameTheRightCommands(t *testing.T) {
 
 		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": decline(),
-			"approval-2": accept(map[string]any{"remember": false}),
+			"approval-2": accept(map[string]any{"remember": rememberNo}),
 			"approval-3": cancel(),
 		}))
 		assertRefusal(t, err, reasonDeclined, []string{"echo", "a"}, []string{"true", "c"})

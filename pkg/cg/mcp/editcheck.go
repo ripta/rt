@@ -25,6 +25,10 @@ const (
 type editFailure struct {
 	Reason editReason
 
+	// Scope is where the user asked to keep the rule. A credential is refused for either, but the
+	// reason differs.
+	Scope rememberScope
+
 	// Parse is the error from reading the field, set for editUnparseable.
 	Parse error
 
@@ -50,7 +54,7 @@ type editConstraints struct {
 	ExactOnly bool
 
 	// Credentials are the positions of the credential-shaped tokens in the submitted rule. When
-	// there are any, only unchecking remember, a hand-written rule, or a trim that drops them is
+	// there are any, only setting remember to no, a hand-written rule, or a trim that drops them is
 	// accepted. A box ticked on an unchanged field and a respelled first token do not help.
 	Credentials []int
 }
@@ -67,16 +71,16 @@ func extraArgs(content map[string]any) bool {
 // never taken from what the form suggested.
 //
 // A field that does not parse is a failed edit like one that does not match, so both ask again.
-func (g *gate) readRemember(content map[string]any, suggestion []string, targets []approve.EditTarget) (approve.RuleKind, []string, *editFailure) {
+func (g *gate) readRemember(content map[string]any, scope rememberScope, suggestion []string, targets []approve.EditTarget) (approve.RuleKind, []string, *editFailure) {
 	extra := extraArgs(content)
 
 	tokens, err := parseRuleField(content, suggestion)
 	if err != nil {
-		return 0, nil, &editFailure{Reason: editUnparseable, Parse: scrubParse(content, err), ExtraArgs: extra}
+		return 0, nil, &editFailure{Scope: scope, Reason: editUnparseable, Parse: scrubParse(content, err), ExtraArgs: extra}
 	}
 
 	if positions := approve.CredentialPositions(tokens); len(positions) > 0 {
-		return 0, nil, &editFailure{Reason: editCredential, Tokens: tokens, ExtraArgs: extra, Credentials: positions}
+		return 0, nil, &editFailure{Scope: scope, Reason: editCredential, Tokens: tokens, ExtraArgs: extra, Credentials: positions}
 	}
 
 	kind, rejection := g.store.CheckEdit(tokens, extra, targets)
@@ -84,7 +88,7 @@ func (g *gate) readRemember(content map[string]any, suggestion []string, targets
 		return kind, tokens, nil
 	}
 
-	failure := &editFailure{Tokens: tokens, ExtraArgs: extra}
+	failure := &editFailure{Scope: scope, Tokens: tokens, ExtraArgs: extra}
 	switch rejection.Reason {
 	case approve.EditMismatch:
 		failure.Reason = editMismatch
@@ -136,10 +140,21 @@ func (g *gate) editNote(failure *editFailure, targets []approve.EditTarget) stri
 	case editWrapperBox:
 		why = "Allow extra arguments would save a prefix rule. This program re-executes its arguments, so a prefix rule would allow any inner command. Untick the box."
 	case editCredential:
-		why = fmt.Sprintf("The rule holds what looks like a credential at %s, so nothing was saved. The project file may be committed, and a pushed secret cannot be recalled.", approve.DescribePositions(failure.Credentials))
+		why = fmt.Sprintf("The rule holds what looks like a credential at %s, so nothing was saved. %s", approve.DescribePositions(failure.Credentials), credentialReason(failure.Scope))
 	}
 
 	return why + " " + g.acceptedEdits(g.constraintsOf(failure, targets))
+}
+
+// credentialReason says why a credential-shaped rule is refused for the scope it was meant for. The
+// session layer writes no file, but cg_info lists its rules with their tokens, so the agent would
+// read the credential there.
+func credentialReason(scope rememberScope) string {
+	if scope == scopeSession {
+		return "cg_info lists session rules with their tokens, so the agent would read the credential."
+	}
+
+	return "The project file may be committed, and a pushed secret cannot be recalled."
 }
 
 // pathMismatch names both paths when the rule's first token resolves somewhere other than the
@@ -168,27 +183,27 @@ func (g *gate) pathMismatch(failure *editFailure) string {
 //
 // With a credential, the list runs from the safest way out to the one that widens the rule. A
 // respelled first token and the box cannot clear a credential, so they are not offered. A form that
-// is exact-only refuses a trim as well, which leaves unchecking remember and a hand-written rule.
+// is exact-only refuses a trim as well, which leaves setting remember to no and a hand-written rule.
 func (g *gate) acceptedEdits(c editConstraints) string {
 	path := g.store.Project.Path
 
 	if len(c.Credentials) > 0 {
 		if c.ExactOnly {
-			return fmt.Sprintf("Uncheck remember, or write the rule by hand in %s. This program re-executes its arguments, so a trimmed rule is refused too. To allow the whole family of inner commands, write a wrapper rule by hand.", path)
+			return fmt.Sprintf("Set remember to no, or write the rule by hand in %s. This program re-executes its arguments, so a trimmed rule is refused too. To allow the whole family of inner commands, write a wrapper rule by hand.", path)
 		}
 
 		if c.Credentials[0] == 0 {
-			return fmt.Sprintf("Uncheck remember, or write the rule by hand in %s. The first token is the credential, so no trim removes it.", path)
+			return fmt.Sprintf("Set remember to no, or write the rule by hand in %s. The first token is the credential, so no trim removes it.", path)
 		}
 
-		return fmt.Sprintf("Uncheck remember, or write the rule by hand in %s. Or trim the rule to the tokens before %s. A trim allows any command that starts with those tokens, so it widens the rule.", path, approve.DescribePositions(c.Credentials[:1]))
+		return fmt.Sprintf("Set remember to no, or write the rule by hand in %s. Or trim the rule to the tokens before %s. A trim allows any command that starts with those tokens, so it widens the rule.", path, approve.DescribePositions(c.Credentials[:1]))
 	}
 
 	if c.ExactOnly {
-		return fmt.Sprintf("The accepted edits are respelling the first token and unchecking remember. To allow the whole family of inner commands, write a wrapper rule in %s by hand.", g.store.Project.Path)
+		return fmt.Sprintf("The accepted edits are respelling the first token and setting remember to no. To allow the whole family of inner commands, write a wrapper rule in %s by hand.", g.store.Project.Path)
 	}
 
-	return "The accepted edits are leaving the rule unchanged, ticking allow extra arguments, trimming it to a leading part, respelling the first token as a bare name or a path to the same program, and unchecking remember."
+	return "The accepted edits are leaving the rule unchanged, ticking allow extra arguments, trimming it to a leading part, respelling the first token as a bare name or a path to the same program, and setting remember to no."
 }
 
 // describeCommand renders a command for a note. It is the one place a note prints a command. A

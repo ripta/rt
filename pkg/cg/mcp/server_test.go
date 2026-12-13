@@ -1,8 +1,11 @@
 package mcp
 
 import (
+	"os"
 	"testing"
 	"time"
+
+	"github.com/ripta/rt/pkg/cg/session"
 )
 
 // TestNewServerDoesNotPanic checks that newServer constructs the MCP server
@@ -25,5 +28,42 @@ func TestNewCommandWiring(t *testing.T) {
 	}
 	if c.RunE == nil {
 		t.Errorf("RunE is nil")
+	}
+}
+
+func TestSessionWatchInstalledAndDrains(t *testing.T) {
+	t.Parallel()
+
+	var (
+		sent    chan<- os.Signal
+		signals []os.Signal
+		stopped chan<- os.Signal
+	)
+
+	deps := sessionDeps{
+		Notify: func(c chan<- os.Signal, sig ...os.Signal) { sent, signals = c, sig },
+		Stop:   func(c chan<- os.Signal) { stopped = c },
+		Read:   newFakeMarker("A").read,
+	}
+
+	layer, stop := startSessionLayer(deps)
+
+	if sent == nil || len(signals) != 1 || signals[0] != session.Signal {
+		t.Fatalf("handler installed for %v, want %v", signals, session.Signal)
+	}
+
+	if _, err := layer.remember(0, prefixRule(t, "make")); err != nil {
+		t.Fatal(err)
+	}
+
+	sent <- session.Signal
+
+	stop()
+
+	if stopped != sent {
+		t.Errorf("stop released a different channel than the one notified")
+	}
+	if got := layer.observe(); len(got.Rules) != 0 || got.Epoch != 1 {
+		t.Errorf("after the signal: %d rules, epoch %d; want none, epoch 1", len(got.Rules), got.Epoch)
 	}
 }

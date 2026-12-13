@@ -134,6 +134,9 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		}
 	}
 
+	// One read of the marker serves the epoch the round carries and the choice the forms offer.
+	view := g.sessionView()
+
 	plan := planForms(g.store.Ruleset(), needs, targets)
 	nested := planNestedForms(asks, plans)
 	total := len(plan) + len(nested)
@@ -160,6 +163,7 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 				Inner:      form.Inner,
 				Note:       g.prefillNote(form.Suggestion, formTargets),
 				Path:       g.store.Project.Path,
+				Session:    view.Session != "",
 			}),
 		}
 	}
@@ -183,6 +187,8 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		DivergenceSnapshot: current,
 		Diverged:           changed,
 		Unreadable:         unreadable,
+		SessionEpoch:       view.Epoch,
+		SessionOffered:     view.Session != "",
 	})
 	if err != nil {
 		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))
@@ -201,7 +207,7 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 // Past that check, each form is read once through the ids the pending entry recorded. A decline,
 // cancel, or missing answer on a form with commands that still need a prompt refuses the call, but
 // only after every accepted form's remember has been persisted, so a user who approved one form
-// with remember checked does not lose that rule to a problem with another. The first answer error
+// with a remember chosen does not lose that rule to a problem with another. The first answer error
 // is the one reported. Refusal always comes before any spawn.
 //
 // A remember is saved only when the edit matches every command in its form. An edit that does not
@@ -286,17 +292,25 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 		res, err := elicitAnswer(call.Responses, id)
 		if len(asking) == 0 {
-			if err != nil || res.Action != actionAccept || !remember(res.Content) {
+			if err != nil || res.Action != actionAccept {
 				continue
 			}
 
-			kind, tokens, failure := g.readRemember(res.Content, suggestion.Tokens, targets)
+			scope, warning := rememberAnswer(res.Content, entry.SessionOffered)
+			if warning != "" {
+				notes = append(notes, warning)
+			}
+			if scope == scopeNo {
+				continue
+			}
+
+			kind, tokens, failure := g.readRemember(res.Content, scope, suggestion.Tokens, targets)
 			if failure != nil {
 				notes = append(notes, skippedEdit(g.editNote(failure, targets)))
 				continue
 			}
 
-			rules = addRememberRule(rules, kind, tokens, false)
+			rules = addRememberRule(rules, scope, kind, tokens, false)
 			continue
 		}
 
@@ -309,7 +323,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		}
 
 		// A declined or cancelled prompt refuses its commands this once and persists nothing.
-		// Elicitation only returns form content on accept, so the remember checkbox cannot ride
+		// Elicitation only returns form content on accept, so the remember choice cannot ride
 		// along with a decline to record a deny rule. We deliberately do not add an in-form
 		// "always accept / always decline" enum to work around that: the prompt already carries
 		// Accept and Decline buttons, and duplicating that choice inside the form is clunky.
@@ -318,19 +332,23 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 			continue
 		}
 
-		if !remember(res.Content) {
+		scope, warning := rememberAnswer(res.Content, entry.SessionOffered)
+		if warning != "" {
+			notes = append(notes, warning)
+		}
+		if scope == scopeNo {
 			approved = append(approved, asking...)
 			continue
 		}
 
-		kind, tokens, failure := g.readRemember(res.Content, suggestion.Tokens, targets)
+		kind, tokens, failure := g.readRemember(res.Content, scope, suggestion.Tokens, targets)
 		if failure != nil {
-			failed = append(failed, failedEdit{ID: id, Asking: asking, Targets: targets, Failure: failure})
+			failed = append(failed, failedEdit{ID: id, Asking: asking, Targets: targets, Scope: scope, Failure: failure})
 			continue
 		}
 
 		approved = append(approved, asking...)
-		rules = addRememberRule(rules, kind, tokens, true)
+		rules = addRememberRule(rules, scope, kind, tokens, true)
 	}
 
 	approvedNested, nestedDeclined, nestedUnanswered, nestedErr := readNested(call, entry, asks, plans)
@@ -343,21 +361,26 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 	approved = append(approved, approvedNested...)
 
 	refusing := answerErr != nil || len(declined) > 0 || len(nestedDeclined) > 0
+
+	var again, skipped []failedEdit
+	var offered bool
 	if len(failed) > 0 && !refusing && call.MultiRound {
-		if plan := g.planWrite(entry, call.Responses); plan.Skip == nil {
-			return g.askAgain(call, entry, formIDs, failed, rules, notes, approved, plan.Strategy)
-		}
+		again, skipped, offered = g.splitFailed(call, entry, failed)
+	} else {
+		skipped = failed
 	}
 
-	for _, f := range failed {
+	if len(again) > 0 {
+		return g.askAgain(call, entry, formIDs, again, skipped, rules, notes, approved, offered)
+	}
+
+	for _, f := range skipped {
 		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
 	}
 
 	// The refusals below still carry the remember warning. The rules from the accepted forms were
 	// already written or skipped, and the user would otherwise never learn which.
-	if persisted := g.persistRemembered(call, entry, rules); persisted != "" {
-		notes = append(notes, persisted)
-	}
+	notes = append(notes, g.commitRemembered(call, entry, rules)...)
 
 	warning := strings.Join(notes, "; ")
 	if answerErr != nil {
@@ -414,22 +437,76 @@ type failedEdit struct {
 	ID      string
 	Asking  []int
 	Targets []approve.EditTarget
+	Scope   rememberScope
 	Failure *editFailure
+}
+
+// splitFailed decides which failed edits a second round asks about. A project edit is asked again
+// only when the round's remembers would be written, because asking about one that the file's state
+// will skip anyway wastes the user's answer. A session edit is asked again only while the session is
+// still offered, which is when a usable marker names a session and no signal bumped the epoch since
+// the first round. The rest are skipped with a warning.
+//
+// Both answers come from one read of the marker, so the form and the later accept agree on it.
+func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []failedEdit) (again, skipped []failedEdit, offered bool) {
+	var writable *bool
+
+	view := g.sessionView()
+	stillOffered := view.Session != "" && view.Epoch == entry.SessionEpoch
+
+	for _, f := range failed {
+		ask := false
+
+		switch f.Scope {
+		case scopeProject:
+			if writable == nil {
+				ok := g.planWrite(entry, call.Responses).Skip == nil
+				writable = &ok
+			}
+
+			ask = *writable
+		case scopeSession:
+			ask = stillOffered
+		}
+
+		if ask {
+			again = append(again, f)
+		} else {
+			skipped = append(skipped, f)
+		}
+	}
+
+	return again, skipped, stillOffered
 }
 
 // askAgain ends a retry whose remember edits failed with a second input-required round. It shows
 // only the failed forms, each at the position it had in the first round, and stores everything the
 // first round settled under a fresh nonce. The old nonce was spent when the entry was redeemed.
 //
-// Nothing runs and nothing is written. The commands spawn, and every remember lands in one write,
-// after the last round resolves.
-func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string, failed []failedEdit, rules []rememberRule, notes []string, approved []int, strategy approve.WriteStrategy) (gateOutcome, error) {
+// Nothing runs and nothing is written. The commands spawn, and every remember lands in one commit,
+// after the last round resolves. A form asked again shows the choice it failed with, and lists the
+// session choice only while offered says the session is still usable.
+//
+// The divergence answer is resolved now and carried, because a form asked again can switch to a
+// project remember and the later round has no divergence form.
+func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string, failed, skipped []failedEdit, rules []rememberRule, notes []string, approved []int, offered bool) (gateOutcome, error) {
+	for _, f := range skipped {
+		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
+	}
+
 	carry := &carriedRound{
 		Rules:    rules,
 		Notes:    notes,
 		Approved: approved,
-		Strategy: strategy,
 		Failed:   make(map[string]askAgain, len(failed)),
+	}
+
+	switch {
+	case entry.Carry != nil:
+		carry.Divergence = entry.Carry.Divergence
+	case entry.Diverged:
+		strategy, warning := divergenceStrategy(call.Responses)
+		carry.Divergence = &divergenceOutcome{Strategy: strategy, Warning: warning}
 	}
 
 	nestedIDs, _ := entryNestedForms(entry)
@@ -437,7 +514,7 @@ func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string
 
 	forms := make(mcpsdk.InputRequestMap, len(failed))
 	for _, f := range failed {
-		again := askAgain{ExtraArgs: f.Failure.ExtraArgs, Note: g.editNote(f.Failure, f.Targets)}
+		again := askAgain{Scope: f.Scope, ExtraArgs: f.Failure.ExtraArgs, Note: g.editNote(f.Failure, f.Targets)}
 		if f.Failure.Tokens != nil {
 			again.Prefill = f.Failure.Tokens
 			again.Note += " The field holds the edit that failed."
@@ -464,6 +541,8 @@ func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string
 				Inner:      inner,
 				Note:       again.Note,
 				Path:       g.store.Project.Path,
+				Session:    offered,
+				Remember:   f.Scope,
 
 				NoteNamesCredential: f.Failure.Reason == editCredential,
 			}),
@@ -472,6 +551,7 @@ func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string
 
 	next := *entry
 	next.Carry = carry
+	next.SessionOffered = offered
 
 	nonce, err := g.pending().add(next)
 	if err != nil {
@@ -507,6 +587,7 @@ func entryForms(entry *pendingEntry) ([]string, map[string][]int) {
 // Calling the tool again offers such a rule afresh. For any other rule the commands no longer
 // prompt, so a new call would never offer it.
 type rememberRule struct {
+	Scope     rememberScope
 	Kind      approve.RuleKind
 	Tokens    []string
 	Retryable bool
@@ -514,17 +595,46 @@ type rememberRule struct {
 
 // addRememberRule adds a rule once. Several forms of one group carry the same rule, and saving it
 // twice would only duplicate the entry. An exact and a prefix rule over the same tokens are two
-// rules, since they allow different things.
-func addRememberRule(rules []rememberRule, kind approve.RuleKind, tokens []string, retryable bool) []rememberRule {
+// rules, since they allow different things. The same tokens kept for the session and for the
+// project are two rules as well, since they end at different times.
+func addRememberRule(rules []rememberRule, scope rememberScope, kind approve.RuleKind, tokens []string, retryable bool) []rememberRule {
 	for i := range rules {
-		if rules[i].Kind == kind && slices.Equal(rules[i].Tokens, tokens) {
+		if rules[i].Scope == scope && rules[i].Kind == kind && slices.Equal(rules[i].Tokens, tokens) {
 			rules[i].Retryable = rules[i].Retryable || retryable
 
 			return rules
 		}
 	}
 
-	return append(rules, rememberRule{Kind: kind, Tokens: tokens, Retryable: retryable})
+	return append(rules, rememberRule{Scope: scope, Kind: kind, Tokens: tokens, Retryable: retryable})
+}
+
+// commitRemembered keeps the rules remembered in one round, each where its scope says. It returns
+// the diagnostics the caller surfaces in the tool result.
+//
+// Only the rules that save to the project file reach the file checks and the divergence answer. The
+// session rules go to the session layer in one call, so the marker is read once for the round.
+func (g *gate) commitRemembered(call approvalCall, entry *pendingEntry, rules []rememberRule) []string {
+	var project, session []rememberRule
+	for _, r := range rules {
+		if r.Scope == scopeSession {
+			session = append(session, r)
+		} else {
+			project = append(project, r)
+		}
+	}
+
+	var notes []string
+
+	if persisted := g.persistRemembered(call, entry, project); persisted != "" {
+		notes = append(notes, persisted)
+	}
+
+	if len(session) > 0 {
+		notes = append(notes, g.rememberSession(entry.SessionEpoch, session)...)
+	}
+
+	return notes
 }
 
 // persistRemembered writes the rules remembered in one round with a single divergence answer.
@@ -598,15 +708,18 @@ func (g *gate) planWrite(entry *pendingEntry, responses mcpsdk.InputResponseMap)
 
 	strategy := approve.WriteDirect
 	if entry.Diverged {
-		if entry.Carry != nil {
-			strategy = entry.Carry.Strategy
+		var out divergenceOutcome
+		if entry.Carry != nil && entry.Carry.Divergence != nil {
+			out = *entry.Carry.Divergence
 		} else {
-			var warning string
-			strategy, warning = divergenceStrategy(responses)
-			if strategy < 0 {
-				return writePlan{Skip: func([]rememberRule) string { return warning }}
-			}
+			out.Strategy, out.Warning = divergenceStrategy(responses)
 		}
+
+		if out.Strategy < 0 {
+			return writePlan{Skip: func([]rememberRule) string { return out.Warning }}
+		}
+
+		strategy = out.Strategy
 	}
 
 	return writePlan{Strategy: strategy}

@@ -196,6 +196,59 @@ func TestApprovalSchemaRememberTitle(t *testing.T) {
 	}
 }
 
+// TestApprovalSchemaRememberChoices pins the wire shape of the remember field. The default is a
+// listed choice, session is listed only when offered, and a default of session on a form that does
+// not offer it falls back to no.
+func TestApprovalSchemaRememberChoices(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		Name        string
+		Spec        formSpec
+		WantConsts  []string
+		WantDefault string
+	}{
+		{Name: "no session", Spec: formSpec{}, WantConsts: []string{"no", "project"}, WantDefault: `"no"`},
+		{Name: "session offered", Spec: formSpec{Session: true}, WantConsts: []string{"no", "session", "project"}, WantDefault: `"no"`},
+		{Name: "session carried", Spec: formSpec{Session: true, Remember: scopeSession}, WantConsts: []string{"no", "session", "project"}, WantDefault: `"session"`},
+		{Name: "project carried", Spec: formSpec{Remember: scopeProject}, WantConsts: []string{"no", "project"}, WantDefault: `"project"`},
+		{Name: "session no longer offered", Spec: formSpec{Remember: scopeSession}, WantConsts: []string{"no", "project"}, WantDefault: `"no"`},
+	}
+
+	for _, test := range tests {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+
+			test.Spec.Suggestion = approve.Suggestion{Tokens: []string{"go", "test"}}
+			test.Spec.Path = "/tmp/.cg.yaml"
+
+			field := approvalSchema(test.Spec).Properties["remember"]
+			if field.Type != "string" {
+				t.Errorf("type = %q, want string", field.Type)
+			}
+			if string(field.Default) != test.WantDefault {
+				t.Errorf("default = %s, want %s", field.Default, test.WantDefault)
+			}
+
+			var consts []string
+			for _, option := range field.OneOf {
+				consts = append(consts, (*option.Const).(string))
+
+				if option.Title == "" {
+					t.Errorf("option %v has no title", *option.Const)
+				}
+			}
+			if !slices.Equal(consts, test.WantConsts) {
+				t.Errorf("choices = %v, want %v", consts, test.WantConsts)
+			}
+
+			if !strings.Contains(field.Description, "/tmp/.cg.yaml") {
+				t.Errorf("description = %q, want it to name the project file", field.Description)
+			}
+		})
+	}
+}
+
 // renderDivergenceTest drives the tiered divergence rendering: a small change
 // stays a unified diff, a taller one collapses to changed lines, and an even
 // larger one collapses to a count summary.

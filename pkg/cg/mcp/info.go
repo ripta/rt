@@ -1,9 +1,12 @@
 package mcp
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -68,14 +71,78 @@ type infoOutput struct {
 	// project candidate in the order the server tries them. State is loaded, absent, or shadowed.
 	// It is the state at load, so it never says a file changed since.
 	RuleFiles []approve.RuleFile `json:"rule_files,omitempty"`
+
+	// SessionLayer describes the rules held for the current Claude Code session. They live in
+	// memory only and end on /clear, on a restart, and on a client reconnect.
+	SessionLayer infoSessionLayer `json:"session_layer"`
+}
+
+// The states of the session layer.
+const (
+	sessionStateAvailable   = "available"
+	sessionStateUnavailable = "unavailable"
+)
+
+// infoSessionLayer is the session layer as cg_info reports it. State is available or unavailable.
+// An unavailable layer says why in Reason and names HookCommand, the command that prints the hook
+// entry that makes it available. Rules lists the session rules by kind and tokens, in a fixed order.
+type infoSessionLayer struct {
+	Layer       string            `json:"layer"`
+	State       string            `json:"state"`
+	Reason      string            `json:"reason,omitempty"`
+	HookCommand string            `json:"hook_command,omitempty"`
+	Rules       []infoSessionRule `json:"rules,omitempty"`
+}
+
+// infoSessionRule is one session rule.
+type infoSessionRule struct {
+	Kind   string   `json:"kind"`
+	Tokens []string `json:"tokens"`
+}
+
+// sessionInfo reports the session layer from one read of the marker. It is nil-safe.
+func (g *gate) sessionInfo() infoSessionLayer {
+	out := infoSessionLayer{Layer: approve.SessionLayerLabel}
+
+	view := g.sessionView()
+	if view.Session == "" {
+		out.State = sessionStateUnavailable
+		out.Reason = view.Reason
+		out.HookCommand = g.hookCommand()
+
+		return out
+	}
+
+	out.State = sessionStateAvailable
+
+	for _, r := range view.Rules {
+		out.Rules = append(out.Rules, infoSessionRule{Kind: r.Kind.String(), Tokens: slices.Clone(r.Tokens)})
+	}
+
+	slices.SortFunc(out.Rules, func(a, b infoSessionRule) int {
+		return cmp.Or(strings.Compare(a.Kind, b.Kind), slices.Compare(a.Tokens, b.Tokens))
+	})
+
+	return out
+}
+
+// hookCommand is the command that prints the hook entry, as this server's cg is invoked.
+func (g *gate) hookCommand() string {
+	if inv := g.invocationName(); inv != "" {
+		return inv + " session hook"
+	}
+
+	return "cg session hook"
 }
 
 func registerInfo(s *mcpsdk.Server, v string, startedAt time.Time, sessionID string, g *gate) {
 	mcpsdk.AddTool(s, &mcpsdk.Tool{
 		Name:        "cg_info",
-		Description: "Return diagnostics about the running cg MCP server: its start time and uptime, version and build info, its working directory (fixed at start; the directory a cg_run inherits when its cwd is empty), its session_id (minted at start and stamped on every run and pool this server spawns, so cg_list/cg_meta can scope to it), its capture_root (where runs are recorded; the cg CLI reads runs from here when TMPDIR is set to its parent), the set values of a curated allowlist of environment variables, rule_warnings (warnings about the loaded approval rules, such as a wrapper rule that ends on a bare flag or that a prefix allow makes pointless), and rule_files (each rules file with its path, its layer label of global or project, and its state: loaded, absent, or shadowed. Only the first project file that exists loads, so an edit to a shadowed file never applies).",
+		Description: "Return diagnostics about the running cg MCP server: its start time and uptime, version and build info, its working directory (fixed at start; the directory a cg_run inherits when its cwd is empty), its session_id (minted at start and stamped on every run and pool this server spawns, so cg_list/cg_meta can scope to it), its capture_root (where runs are recorded; the cg CLI reads runs from here when TMPDIR is set to its parent), the set values of a curated allowlist of environment variables, rule_warnings (warnings about the loaded approval rules, such as a wrapper rule that ends on a bare flag or that a prefix allow makes pointless), session_layer (the rules remembered for the current Claude Code session, with their kind and tokens, or state unavailable with the reason and the command that prints the hook entry that enables it), and rule_files (each rules file with its path, its layer label of global or project, and its state: loaded, absent, or shadowed. Only the first project file that exists loads, so an edit to a shadowed file never applies).",
 	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ infoInput) (*mcpsdk.CallToolResult, infoOutput, error) {
 		out, err := collectInfo(v, startedAt, sessionID, time.Now(), g.ruleWarnings(), g.ruleFiles())
+		out.SessionLayer = g.sessionInfo()
+
 		return nil, out, err
 	})
 }

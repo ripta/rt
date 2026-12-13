@@ -264,24 +264,24 @@ var wrappedRememberTests = []struct {
 }{
 	{
 		Name:    "approved without remember pins the path the form showed",
-		Content: map[string]any{"remember": false},
+		Content: map[string]any{"remember": rememberNo},
 		WantPin: func(w wrapperEnv) string { return w.Tool },
 	},
 	{
 		Name:     "a remembered path-form rule pins",
-		Content:  map[string]any{"remember": true},
+		Content:  map[string]any{"remember": rememberProject},
 		WantFile: "exact: [%s, x]",
 		WantPin:  func(w wrapperEnv) string { return w.Tool },
 	},
 	{
 		Name:     "a remembered bare-name rule passes through",
-		Content:  map[string]any{"remember": true, "rule": "[tool, x]"},
+		Content:  map[string]any{"remember": rememberProject, "rule": "[tool, x]"},
 		WantFile: "exact: [tool, x]",
 		WantPin:  func(wrapperEnv) string { return "" },
 	},
 	{
 		Name:    "a remembered rule that does not match the layer is skipped and the shown path stays pinned",
-		Content: map[string]any{"remember": true, "rule": "[other]"},
+		Content: map[string]any{"remember": rememberProject, "rule": "[other]"},
 		WantPin: func(w wrapperEnv) string { return w.Tool },
 	},
 }
@@ -352,7 +352,7 @@ func TestWrapperProgramPromptSuggestsExactRule(t *testing.T) {
 		}
 	}
 
-	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true})}
+	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})}
 	second, err := g.check(retryCall(call, pending, answers))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -400,7 +400,7 @@ func TestRememberDoesNotWriteALeadingDashRule(t *testing.T) {
 	w := newWrapperEnv(t)
 	g, call, pending, root := wrappedRound(t, w, w.rules(), []string{"wrap", "tool"})
 
-	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[-n]"})}
+	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[-n]"})}
 	second, err := g.check(retryCall(call, pending, answers))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -424,7 +424,7 @@ func TestInnerResolutionChangeBetweenCallsRefuses(t *testing.T) {
 	plantScript(t, other, "tool", "other")
 	t.Setenv("PATH", other+string(os.PathListSeparator)+os.Getenv("PATH"))
 
-	retry := retryCall(testCall(argv), pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true})})
+	retry := retryCall(testCall(argv), pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})})
 
 	_, err := g.check(retry)
 	if err == nil || !strings.Contains(err.Error(), "inner command `tool` now resolves to a different executable") {

@@ -1,12 +1,10 @@
 package cg
 
 import (
-	"fmt"
-	"strings"
-
 	"github.com/spf13/cobra"
 
 	"github.com/ripta/rt"
+	"github.com/ripta/rt/pkg/cg/readmesection"
 )
 
 const (
@@ -17,24 +15,7 @@ const (
 // rulesSection returns the part of doc between the rules markers, trimmed. A missing marker, an
 // end before its begin, or an empty section is an error, so the help topic never prints nothing.
 func rulesSection(doc string) (string, error) {
-	begin := strings.Index(doc, rulesBeginMarker)
-	if begin < 0 {
-		return "", fmt.Errorf("missing %s marker", rulesBeginMarker)
-	}
-
-	rest := doc[begin+len(rulesBeginMarker):]
-
-	end := strings.Index(rest, rulesEndMarker)
-	if end < 0 {
-		return "", fmt.Errorf("missing %s marker", rulesEndMarker)
-	}
-
-	section := strings.TrimSpace(rest[:end])
-	if section == "" {
-		return "", fmt.Errorf("the section between the rules markers is empty")
-	}
-
-	return section, nil
+	return readmesection.Between(doc, rulesBeginMarker, rulesEndMarker, "rules")
 }
 
 // newRulesHelpCommand returns the `rules` help topic. It has no run function and no

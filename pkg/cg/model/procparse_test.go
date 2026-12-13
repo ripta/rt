@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"slices"
 	"testing"
+	"time"
 )
 
 // procargs2 builds a kern.procargs2 buffer: a native-endian argc, the executable path, padding NULs,
@@ -122,5 +123,71 @@ func TestSplitCmdline(t *testing.T) {
 				t.Errorf("splitCmdline(%q) = %q, want %q", tt.Cmdline, got, tt.Want)
 			}
 		})
+	}
+}
+
+type procStatStartTest struct {
+	Name    string
+	Stat    string
+	Want    uint64
+	WantErr bool
+}
+
+// The fields after the command name are state, ppid, then 17 more, so starttime is the 20th.
+var procStatStartTests = []procStatStartTest{
+	{Name: "plain", Stat: "42 (cg) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 100", Want: 987654},
+	{Name: "name with parens and spaces", Stat: "42 (a) b (c)) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 55 1000 100", Want: 55},
+	{Name: "no name", Stat: "42 S 1", WantErr: true},
+	{Name: "too few fields", Stat: "42 (cg) S 1 42", WantErr: true},
+	{Name: "not a number", Stat: "42 (cg) S 1 42 42 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 abc 1000 100", WantErr: true},
+}
+
+func TestParseProcStatStartTicks(t *testing.T) {
+	for _, test := range procStatStartTests {
+		t.Run(test.Name, func(t *testing.T) {
+			got, err := parseProcStatStartTicks([]byte(test.Stat))
+			if (err != nil) != test.WantErr {
+				t.Fatalf("err = %v, want error %v", err, test.WantErr)
+			}
+			if got != test.Want {
+				t.Errorf("got %d, want %d", got, test.Want)
+			}
+		})
+	}
+}
+
+type bootTimeTest struct {
+	Name    string
+	Raw     string
+	Want    int64
+	WantErr bool
+}
+
+var bootTimeTests = []bootTimeTest{
+	{Name: "present", Raw: "cpu  1 2 3\nbtime 1700000000\nprocesses 9\n", Want: 1700000000},
+	{Name: "missing", Raw: "cpu  1 2 3\nprocesses 9\n", WantErr: true},
+	{Name: "malformed", Raw: "btime soon\n", WantErr: true},
+}
+
+func TestParseBootTime(t *testing.T) {
+	for _, test := range bootTimeTests {
+		t.Run(test.Name, func(t *testing.T) {
+			got, err := parseBootTime([]byte(test.Raw))
+			if (err != nil) != test.WantErr {
+				t.Fatalf("err = %v, want error %v", err, test.WantErr)
+			}
+			if err == nil && got.Unix() != test.Want {
+				t.Errorf("got %d, want %d", got.Unix(), test.Want)
+			}
+		})
+	}
+}
+
+func TestProcStart(t *testing.T) {
+	boot := time.Unix(1700000000, 0)
+
+	got := procStart(boot, 250)
+	if want := boot.Add(2500 * time.Millisecond); !got.Equal(want) {
+		t.Errorf("procStart = %v, want %v", got, want)
 	}
 }

@@ -49,8 +49,8 @@ func TestSecondRoundAsksOnlyTheFailedForms(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	answers := mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
-		"approval-2": accept(map[string]any{"remember": true, "rule": "[printf, y]", "allow_extra_args": true}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
+		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]", "allow_extra_args": true}),
 	}
 
 	second, err := g.check(retryCall(call, pending, answers))
@@ -91,7 +91,7 @@ func TestSecondRoundAsksOnlyTheFailedForms(t *testing.T) {
 	}
 
 	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-		"approval-2": accept(map[string]any{"remember": true, "rule": "[printf, x]"}),
+		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, x]"}),
 	}))
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("round 2 retry = %+v, %v; want a clean run", final, err)
@@ -124,12 +124,12 @@ type secondRoundAnswerTest struct {
 }
 
 var secondRoundAnswerTests = []secondRoundAnswerTest{
-	{Name: "a matching edit saves", Answer: accept(map[string]any{"remember": true, "rule": "[echo]"}), WantFile: "prefix: [echo]"},
-	{Name: "an unchecked remember runs without saving", Answer: accept(map[string]any{"remember": false}), AbsentFile: "echo"},
+	{Name: "a matching edit saves", Answer: accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}), WantFile: "prefix: [echo]"},
+	{Name: "a remember of no runs without saving", Answer: accept(map[string]any{"remember": rememberNo}), AbsentFile: "echo"},
 	{Name: "a decline refuses", Answer: decline(), WantErr: "declined at the approval prompt", AbsentFile: "echo"},
 	{Name: "a cancel refuses", Answer: cancel(), WantErr: "declined at the approval prompt", AbsentFile: "echo"},
-	{Name: "a further failure asks again", Answer: accept(map[string]any{"remember": true, "rule": "[echo, nope]"}), WantPending: true},
-	{Name: "an unreadable field asks again", Answer: accept(map[string]any{"remember": true, "rule": "not a list"}), WantPending: true},
+	{Name: "a further failure asks again", Answer: accept(map[string]any{"remember": rememberProject, "rule": "[echo, nope]"}), WantPending: true},
+	{Name: "an unreadable field asks again", Answer: accept(map[string]any{"remember": rememberProject, "rule": "not a list"}), WantPending: true},
 }
 
 func TestSecondRoundAnswers(t *testing.T) {
@@ -144,7 +144,7 @@ func TestSecondRoundAnswers(t *testing.T) {
 			pending := firstRound(t, g, call)
 
 			second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-				"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+				"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 			}))
 			if err != nil || second.Pending == nil {
 				t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
@@ -191,7 +191,7 @@ func TestUnreadableFieldAsksAgainWithTheOriginalCommand(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "not a list"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "not a list"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
@@ -216,7 +216,7 @@ func TestSecondRoundDivergenceAnswerCarries(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 		"divergence": accept(map[string]any{"choice": divergeOverwrite}),
 	}))
 	if err != nil || second.Pending == nil {
@@ -227,7 +227,7 @@ func TestSecondRoundDivergenceAnswerCarries(t *testing.T) {
 	}
 
 	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 	}))
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("round 2 retry = %+v, %v", final, err)
@@ -258,7 +258,7 @@ var noSecondRoundTests = []noSecondRoundTest{
 		Project: "version: 1\n",
 		Argvs:   [][]string{echoHi, {"printf", "x"}},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 			"approval-2": decline(),
 		},
 		WantErr:    "declined at the approval prompt",
@@ -269,7 +269,7 @@ var noSecondRoundTests = []noSecondRoundTest{
 		Project:      "version: 1\n",
 		AllowBetween: []string{"echo", "hi"},
 		Argvs:        [][]string{echoHi},
-		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"})},
+		Answers:      mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"})},
 		WantWarning:  "does not match the command",
 		AbsentFile:   "bye",
 	},
@@ -279,7 +279,7 @@ var noSecondRoundTests = []noSecondRoundTest{
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
 		Answers: mcpsdk.InputResponseMap{
-			"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+			"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 			"divergence": accept(map[string]any{"choice": divergeSkip}),
 		},
 		WantWarning: "does not match the command",
@@ -290,7 +290,7 @@ var noSecondRoundTests = []noSecondRoundTest{
 		Project:   baseRules,
 		EditFirst: editRules,
 		Argvs:     [][]string{echoHi},
-		Answers:   mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"})},
+		Answers:   mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"})},
 
 		WantWarning: "does not match the command",
 		AbsentFile:  "bye",
@@ -360,7 +360,7 @@ func TestNoSecondRoundWhenTheProjectFileIsUnreadable(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 	}))
 	if err != nil || second.Pending != nil {
 		t.Fatalf("retry = %+v, %v; want a run", second, err)
@@ -379,14 +379,14 @@ func TestSecondRoundRefusesASwappedBinary(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
 
 	swapped := retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 	})
 	swapped.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
@@ -405,9 +405,9 @@ func TestSecondRoundKeepsEachFormsOwnPosition(t *testing.T) {
 	pending := firstRound(t, g, call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
-		"approval-2": accept(map[string]any{"remember": false}),
-		"approval-3": accept(map[string]any{"remember": true, "rule": "[cat, z]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
+		"approval-2": accept(map[string]any{"remember": rememberNo}),
+		"approval-3": accept(map[string]any{"remember": rememberProject, "rule": "[cat, z]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
@@ -431,9 +431,9 @@ type wrapperEditTest struct {
 }
 
 var wrapperEditTests = []wrapperEditTest{
-	{Name: "a trimmed field", Answer: map[string]any{"remember": true, "rule": "[WRAP, -n, \"10\"]"}, WantAsk: []string{"shorter than the command", "re-executes its arguments", "respelling the first token and unchecking remember", "write a wrapper rule"}},
-	{Name: "a ticked box", Answer: map[string]any{"remember": true, "allow_extra_args": true}, WantAsk: []string{"Untick the box", "respelling the first token and unchecking remember"}},
-	{Name: "a trim respelled to a bare name", Answer: map[string]any{"remember": true, "rule": "[wrap, -n]"}, WantAsk: []string{"shorter than the command"}},
+	{Name: "a trimmed field", Answer: map[string]any{"remember": rememberProject, "rule": "[WRAP, -n, \"10\"]"}, WantAsk: []string{"shorter than the command", "re-executes its arguments", "respelling the first token and setting remember to no", "write a wrapper rule"}},
+	{Name: "a ticked box", Answer: map[string]any{"remember": rememberProject, "allow_extra_args": true}, WantAsk: []string{"Untick the box", "respelling the first token and setting remember to no"}},
+	{Name: "a trim respelled to a bare name", Answer: map[string]any{"remember": rememberProject, "rule": "[wrap, -n]"}, WantAsk: []string{"shorter than the command"}},
 }
 
 func TestWrapperProgramEditsAreReasked(t *testing.T) {
@@ -521,7 +521,7 @@ func TestPrefillThatCannotMatchIsExplainedBeforeTheAnswer(t *testing.T) {
 	}
 
 	final, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[no-such-tool, x]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[no-such-tool, x]"}),
 	}))
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("the bare-name edit should save: %+v, %v", final, err)
@@ -537,10 +537,10 @@ func TestRememberedRuleMatchesTheApprovedCommand(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	for _, rule := range []map[string]any{
-		{"remember": true},
-		{"remember": true, "allow_extra_args": true},
-		{"remember": true, "rule": "[echo, hi]"},
-		{"remember": true, "rule": "[echo]"},
+		{"remember": rememberProject},
+		{"remember": rememberProject, "allow_extra_args": true},
+		{"remember": rememberProject, "rule": "[echo, hi]"},
+		{"remember": rememberProject, "rule": "[echo]"},
 	} {
 		g := newTestGateAt(t, t.TempDir(), "version: 1\n", false)
 
@@ -560,9 +560,9 @@ func TestRememberedRuleMatchesTheApprovedCommand(t *testing.T) {
 
 func TestRememberedInnerSuggestionRerunsWithoutAPrompt(t *testing.T) {
 	for _, content := range []map[string]any{
-		{"remember": true},
-		{"remember": true, "allow_extra_args": true},
-		{"remember": true, "rule": "[tool]"},
+		{"remember": rememberProject},
+		{"remember": rememberProject, "allow_extra_args": true},
+		{"remember": rememberProject, "rule": "[tool]"},
 	} {
 		w := newWrapperEnv(t)
 		argv := []string{"wrap", "tool", "x"}
@@ -586,7 +586,7 @@ func TestInnerEditIsCheckedAgainstTheInnerLayer(t *testing.T) {
 	call = multiRound(call)
 
 	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[wrap, tool, x]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[wrap, tool, x]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
@@ -667,8 +667,8 @@ func TestEndToEndFailedEditIsReaskedOnANewClient(t *testing.T) {
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
-		accept(map[string]any{"remember": true, "rule": "[echo]"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 	}}
 	cs := connectGate(t, g, protocolMultiRoundTrip, script.handle)
 
@@ -708,7 +708,7 @@ func TestEndToEndFailedEditRunsAndWarnsOnAnOldClient(t *testing.T) {
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 	}}
 	cs := connectGate(t, g, protocolLegacy, script.handle)
 
@@ -752,14 +752,14 @@ func TestSecondRoundRefusesACommandRoundOneNeverApproved(t *testing.T) {
 
 	second, err := allowing.check(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": decline(),
-		"approval-2": accept(map[string]any{"remember": true, "rule": "[printf, y]"}),
+		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]"}),
 	}))
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
 
 	_, err = strict.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
-		"approval-2": accept(map[string]any{"remember": false}),
+		"approval-2": accept(map[string]any{"remember": rememberNo}),
 	}))
 	if err == nil || !errors.Is(err, ErrPendingApproval) || !strings.Contains(err.Error(), "was not approved in the earlier round") {
 		t.Fatalf("err = %v, want a refusal for the command nobody approved", err)
@@ -773,7 +773,7 @@ func TestEndToEndSecondRoundDecline(t *testing.T) {
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true, "rule": "[echo, bye]"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 		decline(),
 	}}
 	cs := connectGate(t, g, protocolMultiRoundTrip, script.handle)
@@ -800,8 +800,8 @@ func TestEndToEndUnparseableFieldLeadsToASecondRound(t *testing.T) {
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true, "rule": "not a list"}),
-		accept(map[string]any{"remember": true, "rule": "[echo]"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "not a list"}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
 	}}
 	cs := connectGate(t, g, protocolMultiRoundTrip, script.handle)
 
@@ -838,7 +838,7 @@ func TestEndToEndRejectedEditBesideADeclinedFormRefuses(t *testing.T) {
 			return decline(), nil
 		}
 
-		return accept(map[string]any{"remember": true, "rule": "[echo, bye]"}), nil
+		return accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}), nil
 	}
 	cs := connectGate(t, g, protocolMultiRoundTrip, handler)
 
@@ -865,8 +865,8 @@ func TestEndToEndSecondRoundShowsTheBoxAsRoundOneLeftIt(t *testing.T) {
 	g := newTestGateAt(t, t.TempDir(), "version: 1\n", false)
 
 	script := &editScript{answers: []*mcpsdk.ElicitResult{
-		accept(map[string]any{"remember": true, "rule": "[echo, bye]", "allow_extra_args": true}),
-		accept(map[string]any{"remember": false}),
+		accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]", "allow_extra_args": true}),
+		accept(map[string]any{"remember": rememberNo}),
 	}}
 	cs := connectGate(t, g, protocolMultiRoundTrip, script.handle)
 
@@ -990,7 +990,7 @@ func TestHomeProgramPrefillRemembersTildeSpelling(t *testing.T) {
 	}
 
 	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[~/bin/echo, hi]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[~/bin/echo, hi]"}),
 	}))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
@@ -1021,7 +1021,7 @@ func TestHomeProgramEditBackToAbsolutePathSaves(t *testing.T) {
 	}
 
 	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
-		"approval-1": accept(map[string]any{"remember": true, "rule": "[" + program + ", hi]"}),
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[" + program + ", hi]"}),
 	}))
 	if err != nil {
 		t.Fatalf("retry: %v", err)
