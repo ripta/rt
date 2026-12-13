@@ -18,7 +18,16 @@ import (
 //
 // A copy of the test binary named "rt" models the multi-call binary. It knows the supervisors only
 // under the "cg" subcommand, so `rt supervise-run` fails the way the real one does.
+//
+// A copy named "cg" models the multi-call binary run through its cg link. hypercmd picks the cg
+// command from that name, so the binary is already cg, and `cg cg supervise-run` fails the way the
+// real one does.
 func TestMain(m *testing.M) {
+	if len(os.Args) > 2 && os.Args[1] == "cg" && filepath.Base(os.Args[0]) == "cg" {
+		fmt.Fprintf(os.Stderr, "unknown command %q for \"rt cg\"\n", os.Args[1])
+		os.Exit(2)
+	}
+
 	if len(os.Args) > 2 && os.Args[1] == "cg" && isSuperviseName(os.Args[2]) {
 		os.Args = append(os.Args[:1:1], os.Args[2:]...)
 		os.Exit(cgMain())

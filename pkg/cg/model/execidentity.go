@@ -121,12 +121,28 @@ func changedError(format string, args ...any) error {
 }
 
 // command builds the supervisor command. It execs the verified target and keeps Path as argv[0],
-// because the multi-call binary picks its command from the name it was invoked by. Prefix goes
-// between argv[0] and the arguments.
+// because the multi-call binary picks its command from the name it was invoked by. The part of
+// Prefix that Path's name does not already select goes between argv[0] and the arguments.
 func (id *ExecIdentity) command(args ...string) *exec.Cmd {
-	cmd := exec.Command(id.Target, append(slices.Clone(id.Prefix), args...)...)
+	cmd := exec.Command(id.Target, append(id.spawnPrefix(), args...)...)
 	cmd.Args[0] = id.Path
 	return cmd
+}
+
+// spawnPrefix is Prefix less the commands that Path's name already selects. The multi-call binary
+// run through a link named after a mounted command starts at that command, so a link named cg
+// needs no "cg" in front of the supervisor's name. A name that matches no element of Prefix, such
+// as the multi-call binary's own, selects nothing.
+//
+// Path is what os.Executable returned. macOS reports the link the process was started through, and
+// Linux reports the resolved file, so the same server can need either form.
+func (id *ExecIdentity) spawnPrefix() []string {
+	name := filepath.Base(id.Path)
+	if i := slices.Index(id.Prefix, name); i >= 0 {
+		return slices.Clone(id.Prefix[i+1:])
+	}
+
+	return slices.Clone(id.Prefix)
 }
 
 func resolveAndHash(path string) (target, sum string, err error) {
