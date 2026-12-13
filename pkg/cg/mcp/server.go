@@ -79,7 +79,11 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 		return fmt.Errorf("recording the cg executable: %w", err)
 	}
 
-	s := newServer(v, time.Now(), sessionID, g, supervisor)
+	s, err := newServer(v, time.Now(), sessionID, g, supervisor)
+	if err != nil {
+		return err
+	}
+
 	return s.Run(cmd.Context(), &mcpsdk.StdioTransport{})
 }
 
@@ -123,8 +127,17 @@ type runOrigin struct {
 // and sessionID names this server process; both are reported by cg_info and
 // fixed for the process's lifetime. supervisor is the cg executable recorded at start, checked
 // before every spawn.
-func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity) *mcpsdk.Server {
-	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "cg", Version: v}, &mcpsdk.ServerOptions{Instructions: serverInstructions(g.invocationName())})
+func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity) (*mcpsdk.Server, error) {
+	// The tasks extension is advertised for the cg_task_test probe, the only tool that answers with
+	// a task. Logging is listed because setting capabilities replaces the SDK's default, which is
+	// logging alone.
+	caps := &mcpsdk.ServerCapabilities{Logging: &mcpsdk.LoggingCapabilities{}}
+	caps.AddExtension(tasksExtension, map[string]any{})
+
+	s := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "cg", Version: v}, &mcpsdk.ServerOptions{
+		Instructions: serverInstructions(g.invocationName()),
+		Capabilities: caps,
+	})
 	reg := newRunRegistry()
 	origin := runOrigin{SessionID: sessionID, Supervisor: supervisor}
 	registerRun(s, reg, g, origin)
@@ -142,7 +155,12 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerElicitTest(s, g)
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
-	return s
+
+	if err := registerTaskTest(s, newTaskProbe(time.Now)); err != nil {
+		return nil, fmt.Errorf("registering %s: %w", taskProbeTool, err)
+	}
+
+	return s, nil
 }
 
 // sessionDeps is what the signal wiring needs from the process. Tests inject each field, so none of

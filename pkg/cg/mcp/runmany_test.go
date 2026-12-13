@@ -327,7 +327,7 @@ func TestRunManyThroughMCPLayer(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	ctx := context.Background()
-	server := newServer("test", time.Now(), "", &gate{blindlyAllow: true}, nil)
+	server := mustServer(t)(newServer("test", time.Now(), "", &gate{blindlyAllow: true}, nil))
 
 	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, serverTransport, nil)
