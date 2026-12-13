@@ -136,7 +136,7 @@ func (g *gate) hookCommand() string {
 }
 
 func registerInfo(s *mcpsdk.Server, v string, startedAt time.Time, sessionID string, g *gate) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_info",
 		Description: "Return diagnostics about the running cg MCP server: its start time and uptime, version and build info, its working directory (fixed at start; the directory a cg_run inherits when its cwd is empty), its session_id (minted at start and stamped on every run and pool this server spawns, so cg_list/cg_meta can scope to it), its capture_root (where runs are recorded; the cg CLI reads runs from here when TMPDIR is set to its parent), the set values of a curated allowlist of environment variables, rule_warnings (warnings about the loaded approval rules, such as a wrapper rule that ends on a bare flag or that a prefix allow makes pointless), session_layer (the rules remembered for the current Claude Code session, with their kind and tokens, or state unavailable with the reason and the command that prints the hook entry that enables it), and rule_files (each rules file with its path, its layer label of global or project, and its state: loaded, absent, or shadowed. Only the first project file that exists loads, so an edit to a shadowed file never applies).",
 	}, func(_ context.Context, _ *mcpsdk.CallToolRequest, _ infoInput) (*mcpsdk.CallToolResult, infoOutput, error) {

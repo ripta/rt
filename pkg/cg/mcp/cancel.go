@@ -34,7 +34,7 @@ type cancelOutput struct {
 }
 
 func registerCancel(s *mcpsdk.Server, reg *runRegistry) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_cancel",
 		Description: "Signal a capture run's process group. Sends signal (default SIGTERM) to the run started by this server. Already-finished or already-gone runs return {signaled: false, finished: true} without error; unknown IDs are a tool error, and so are in-flight runs started by the shell, by another server, or by this server before a restart. With escalate_after_ms > 0, waits up to that long for the child to exit and sends escalate_signal (default SIGKILL) if it is still running. A pool ID signals the pool supervisor instead: SIGTERM stops scheduling and lets in-flight runs finish, SIGINT additionally cancels them, and anything else (including the SIGKILL escalation default) abandons the pool.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in cancelInput) (*mcpsdk.CallToolResult, cancelOutput, error) {

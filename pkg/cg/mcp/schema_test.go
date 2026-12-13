@@ -26,29 +26,7 @@ type listedSchema struct {
 // reflected schema alone, which marks every Go slice nullable. It does not check optional
 // arguments, where null and absence mean the same thing.
 func TestRequiredArgumentsRejectNull(t *testing.T) {
-	ctx := context.Background()
-	server := mustServer(t)(newServer("test", time.Now(), "SESS", &gate{blindlyAllow: true}, nil))
-
-	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
-	ss, err := server.Connect(ctx, serverTransport, nil)
-	if err != nil {
-		t.Fatalf("server.Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = ss.Close() })
-
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "0"}, nil)
-	cs, err := client.Connect(ctx, clientTransport, nil)
-	if err != nil {
-		t.Fatalf("client.Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-
-	res, err := cs.ListTools(ctx, nil)
-	if err != nil {
-		t.Fatalf("ListTools: %v", err)
-	}
-
-	for _, tool := range res.Tools {
+	for _, tool := range listedTools(t) {
 		data, err := json.Marshal(tool.InputSchema)
 		if err != nil {
 			t.Fatalf("%s: marshaling input schema: %v", tool.Name, err)
@@ -73,6 +51,53 @@ func TestRequiredArgumentsRejectNull(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestEveryToolIsReadOnly checks that every advertised tool carries readOnlyHint. Claude Code
+// prompts in plan mode for a tool without the hint, even when settings allow the tool. cg gates
+// its own commands through its approval rules, so every cg tool declares the hint.
+//
+// It catches a new tool registered without the shared helper. It cannot prove that Claude Code
+// honors the hint in plan mode.
+func TestEveryToolIsReadOnly(t *testing.T) {
+	tools := listedTools(t)
+	if len(tools) == 0 {
+		t.Fatal("server lists no tools")
+	}
+
+	for _, tool := range tools {
+		if tool.Annotations == nil || !tool.Annotations.ReadOnlyHint {
+			t.Errorf("%s: readOnlyHint is not set", tool.Name)
+		}
+	}
+}
+
+// listedTools returns the tools a fully-registered server advertises, as a client sees them.
+func listedTools(t *testing.T) []*mcpsdk.Tool {
+	t.Helper()
+
+	ctx := context.Background()
+	server := mustServer(t)(newServer("test", time.Now(), "SESS", &gate{blindlyAllow: true}, nil))
+
+	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, serverTransport, nil)
+	if err != nil {
+		t.Fatalf("server.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = ss.Close() })
+
+	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "0"}, nil)
+	cs, err := client.Connect(ctx, clientTransport, nil)
+	if err != nil {
+		t.Fatalf("client.Connect: %v", err)
+	}
+	t.Cleanup(func() { _ = cs.Close() })
+
+	res, err := cs.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatalf("ListTools: %v", err)
+	}
+	return res.Tools
 }
 
 func schemaAllowsNull(s *listedSchema) bool {

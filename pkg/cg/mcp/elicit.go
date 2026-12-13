@@ -69,7 +69,7 @@ type elicitState struct {
 }
 
 func registerElicitTest(s *mcpsdk.Server, g *gate) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_elicit_test",
 		Description: "Diagnostic: send MCP elicitation forms to the client to verify support and inspect how each field type renders and round-trips. Use the case argument to pick a field type, requests to send several forms at once, and rounds to chain several input-required rounds. The approval-form case renders the approval gate's own form for a given number of commands, to check how much of its message the client shows.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in elicitInput) (*mcpsdk.CallToolResult, elicitOutput, error) {

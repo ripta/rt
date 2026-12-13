@@ -55,19 +55,19 @@ type noteGrepInput struct {
 }
 
 func registerNotes(s *mcpsdk.Server) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_note_add",
 		Description: "Record a free-form note that outlives a single tool call. The message is required. Optional keys are string tags for later filtering, e.g. {\"run\": \"4KQ2ZP\"}. Returns the stored note with its ID. Notes are visible to the `cg note` shell subcommands and vice versa.",
 	}, handleNoteAdd)
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_note_list",
 		Description: "List notes newest-first by creation time. Optional key filters to notes carrying that key; with value, requires that exact value. Limit defaults to 20 and caps at 1000.",
 	}, handleNoteList)
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_note_delete",
 		Description: "Delete a note by ID. Returns an error if no note with that ID exists.",
 	}, handleNoteDelete)
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_note_grep",
 		Description: "Search note message bodies and return whole matching notes newest-first. Supply exactly one of text (fixed string) or pattern (RE2 regex). Supports case_insensitive. Key filtering lives on cg_note_list, not here.",
 	}, handleNoteGrep)

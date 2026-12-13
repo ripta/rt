@@ -26,7 +26,7 @@ type pathsOutput struct {
 }
 
 func registerPaths(s *mcpsdk.Server) {
-	mcpsdk.AddTool(s, &mcpsdk.Tool{
+	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_paths",
 		Description: "Return absolute paths for a capture run's stdout, stderr, and meta.json files. Works for in-flight and failed runs. Failed runs also include a debug path for debug.json.",
 	}, handlePaths)
