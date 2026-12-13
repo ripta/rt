@@ -752,6 +752,11 @@ func holdDirLock(t *testing.T, dir string) (release func()) {
 	release = func() {
 		if !released {
 			released = true
+
+			// A parallel test's fork shares this open file description until the child execs. The
+			// flock belongs to the description, so closing alone leaves the child holding the lock.
+			// The fake clock spends the writer's whole wait inside that window.
+			syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 			f.Close()
 		}
 	}
