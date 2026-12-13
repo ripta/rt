@@ -185,7 +185,7 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		Unreadable:         unreadable,
 	})
 	if err != nil {
-		return gateOutcome{}, fmt.Errorf("%s refused: %w", call.Tool, err)
+		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))
 	}
 
 	return gateOutcome{Pending: &mcpsdk.CallToolResult{InputRequests: forms, RequestState: nonce}}, nil
@@ -221,26 +221,26 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 		cmd := entry.Commands[i]
 		if !cmd.Prompted {
-			return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and this command was not part of the approval that was requested; %s", call.Tool, pendingAdvice)}
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and this command was not part of the approval that was requested; %s", call.Tool, pendingAdvice)}, i)
 		}
 		if resolutionChanged(cmd.Resolution, call.Resolutions[i]) {
-			return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command now resolves to a different executable than the one that was shown; %s", call.Tool, pendingAdvice)}
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command now resolves to a different executable than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
 		}
 		if promptTargetOf(call, i, verdicts[i]).Offset != cmd.PromptOffset {
-			return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and the prompt is now about a different part of this command than the one that was shown; %s", call.Tool, pendingAdvice)}
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and the prompt is now about a different part of this command than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
 		}
 
 		for _, layer := range cmd.Chain {
 			inner := call.Argvs[i][layer.Offset:]
 			if resolutionChanged(layer.Resolution, resolve(inner)) {
-				return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: the inner command `%s` now resolves to a different executable than the one that was shown; %s", call.Tool, visibleArgs(inner), pendingAdvice)}
+				return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the inner command `%s` now resolves to a different executable than the one that was shown; %s", call.Tool, visibleArgs(inner), pendingAdvice)}, i)
 			}
 		}
 	}
 
 	for _, i := range asks {
 		if refusal := staleNested(call, entry, i, plans[i], resolve); refusal != nil {
-			return gateOutcome{}, refusal
+			return gateOutcome{}, refuse(reasonStale, call, refusal, i)
 		}
 	}
 
@@ -250,6 +250,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 	var failed []failedEdit
 	var approved []int
 	var answerErr error
+	var unanswered []int
 
 	if entry.Carry != nil {
 		rules = entry.Carry.Rules
@@ -258,7 +259,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 		for _, i := range asks {
 			if !slices.Contains(approved, i) {
-				return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without its sandbox was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}
+				return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without its sandbox was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
 			}
 		}
 
@@ -267,7 +268,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 				continue
 			}
 
-			return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command `%s` was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command `%s` was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
 		}
 	}
 
@@ -303,6 +304,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 			if answerErr == nil {
 				answerErr = err
 			}
+			unanswered = append(unanswered, asking...)
 			continue
 		}
 
@@ -331,10 +333,12 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		rules = addRememberRule(rules, kind, tokens, true)
 	}
 
-	approvedNested, nestedDeclined, nestedErr := readNested(call, entry, asks, plans)
+	approvedNested, nestedDeclined, nestedUnanswered, nestedErr := readNested(call, entry, asks, plans)
 	if answerErr == nil {
 		answerErr = nestedErr
 	}
+
+	unanswered = append(unanswered, nestedUnanswered...)
 
 	approved = append(approved, approvedNested...)
 
@@ -358,10 +362,10 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 	warning := strings.Join(notes, "; ")
 	if answerErr != nil {
 		if warning != "" {
-			return gateOutcome{}, fmt.Errorf("%s refused: %w\n%s", call.Tool, answerErr, warning)
+			return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w\n%s", call.Tool, answerErr, warning), unanswered...)
 		}
 
-		return gateOutcome{}, fmt.Errorf("%s refused: %w", call.Tool, answerErr)
+		return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, answerErr), unanswered...)
 	}
 	if len(declined) > 0 || len(nestedDeclined) > 0 {
 		var refusals []string
@@ -378,16 +382,28 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 			warning = ""
 		}
 
+		var nestedIdx []int
 		if len(nestedDeclined) > 0 {
+			slices.SortFunc(nestedDeclined, func(a, b declinedAsk) int { return a.Index - b.Index })
+
 			nestedErr := nestedDeclinedError(call.Tool, nestedDeclined, len(call.Argvs) > 1).Error()
 			if warning != "" {
 				nestedErr += "\n" + warning
 			}
 
 			refusals = append(refusals, nestedErr)
+
+			for _, d := range nestedDeclined {
+				nestedIdx = append(nestedIdx, d.Index)
+			}
 		}
 
-		return gateOutcome{}, errors.New(strings.Join(refusals, "\n"))
+		err := errors.New(strings.Join(refusals, "\n"))
+		if len(declined) > 0 {
+			return gateOutcome{}, refuse(reasonDeclined, call, err, declined...)
+		}
+
+		return gateOutcome{}, refuse(reasonSandboxDeclined, call, err, nestedIdx...)
 	}
 
 	return gateOutcome{Warning: warning, NestedApproved: approvedNested}, nil
@@ -459,7 +475,7 @@ func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string
 
 	nonce, err := g.pending().add(next)
 	if err != nil {
-		return gateOutcome{}, fmt.Errorf("%s refused: %w", call.Tool, err)
+		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))
 	}
 
 	return gateOutcome{Pending: &mcpsdk.CallToolResult{InputRequests: forms, RequestState: nonce}}, nil
@@ -638,6 +654,10 @@ func unsavedRule(path string, rule rememberRule, reason string) string {
 func rememberFailure(path string, rule rememberRule, err error) string {
 	if errors.Is(err, approve.ErrProjectChanged) {
 		return skippedRemember(path, []rememberRule{rule}, "changed on disk since the approval was requested")
+	}
+
+	if errors.Is(err, approve.ErrLockTimeout) {
+		return skippedRemember(path, []rememberRule{rule}, "is locked by another cg process that is still writing it")
 	}
 
 	return fmt.Sprintf("remember write failed: %v", err)

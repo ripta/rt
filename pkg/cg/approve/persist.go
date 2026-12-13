@@ -30,6 +30,10 @@ const (
 	// WriteReloadMerge rebases on the current on-disk file, unions in the
 	// in-memory rules absent from disk, then appends the new rule.
 	WriteReloadMerge
+	// WriteFresh reads the file as it is on disk and changes only that. Nothing in memory is
+	// merged back, and no divergence is possible, because the read happens under the file lock. A
+	// one-shot caller, which holds no snapshot worth keeping, uses it.
+	WriteFresh
 )
 
 // ErrProjectChanged reports that the project file changed on disk after the
@@ -41,15 +45,20 @@ var ErrProjectChanged = fmt.Errorf("project rules changed on disk since they wer
 // or nil when the file is absent. Re-reading is only to detect change; the
 // content is never silently adopted into the live matcher.
 func (s *Store) CheckProjectDivergence() (changed bool, current []byte, err error) {
-	raw, err := os.ReadFile(s.Project.Path)
+	return checkDivergence(&s.Project, ProjectLayerLabel)
+}
+
+// checkDivergence is CheckProjectDivergence for either layer.
+func checkDivergence(l *Layer, name string) (changed bool, current []byte, err error) {
+	raw, err := os.ReadFile(l.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return s.Project.Present, nil, nil
+			return l.Present, nil, nil
 		}
-		return false, nil, fmt.Errorf("reading project rules: %w", err)
+		return false, nil, fmt.Errorf("reading %s rules: %w", name, err)
 	}
 
-	return !bytes.Equal(raw, s.Project.Snapshot), raw, nil
+	return !bytes.Equal(raw, l.Snapshot), raw, nil
 }
 
 // AppendProjectAllowPrefix appends a prefix allow rule to the project file using
@@ -90,59 +99,55 @@ func (s *Store) appendProjectAllow(rule Rule, strategy WriteStrategy) error {
 		return fmt.Errorf("refusing to remember %s: %s", describeRule(&rule), rule.inertReason)
 	}
 
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	live := func() { s.appendLiveAllow(rule) }
+	if _, err := s.addRule(ProjectLayerLabel, SectionAllow, rule, addAppend, strategy, live); err != nil {
+		var rejected *renderRejectedError
+		if errors.As(err, &rejected) {
+			return fmt.Errorf("refusing to remember %s: the project file changed on disk in a way the remembered rules no longer fit: %w",
+				describeRule(&rule), rejected.Err)
+		}
 
-	doc, err := s.baseDocument(strategy)
-	if err != nil {
 		return err
 	}
-
-	root := rootMapping(doc)
-	if root == nil {
-		return fmt.Errorf("project document has no root mapping")
-	}
-	allowSeq := ensureSeq(root, "allow")
-	allowSeq.Content = append(allowSeq.Content, buildRuleEntry(&rule, false))
-	canonicalizeRuleSeqs(root)
-
-	data, err := renderDocument(doc)
-	if err != nil {
-		return fmt.Errorf("rendering project rules: %w", err)
-	}
-
-	node, parsed, err := s.checkRendered(data)
-	if err != nil {
-		return fmt.Errorf("refusing to remember %s: the project file changed on disk in a way the remembered rules no longer fit: %w",
-			describeRule(&rule), err)
-	}
-
-	if err := atomicWrite(s.Project.Path, data); err != nil {
-		return fmt.Errorf("writing project rules: %w", err)
-	}
-	s.Project.Node = node
-	s.Project.Doc = parsed
-	s.Project.Snapshot = data
-	s.Project.Present = true
-
-	s.appendLiveAllow(rule)
 
 	return nil
 }
 
-// checkRendered validates the bytes about to be written, the way a load would, so remember never
-// writes a project file that stops loading. A reload-merge can carry an in-memory rule that names a
+// renderRejectedError reports that the document a write rendered no longer loads, such as a
+// rule the on-disk file cannot hold.
+type renderRejectedError struct{ Err error }
+
+func (e *renderRejectedError) Error() string { return e.Err.Error() }
+
+func (e *renderRejectedError) Unwrap() error { return e.Err }
+
+func (e *renderRejectedError) Is(target error) bool { return target == ErrInvalidRule }
+
+// checkRendered validates the bytes about to be written, the way a load would, so a write never
+// leaves a rules file that stops loading. A reload-merge can carry an in-memory rule that names a
 // sandbox into a file edited back to version 1, or edited to drop the sandbox it names. Dropping the
 // rule would unsandbox its command, so the write is refused instead.
 //
 // Profiles are not read. The ruleset already holds them frozen.
-func (s *Store) checkRendered(data []byte) (*yaml.Node, *Document, error) {
+func (s *Store) checkRendered(t layerTarget, data []byte) (*yaml.Node, *Document, error) {
 	node, parsed, err := parseDocument(data, s.tilde)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	layer := Layer{Path: s.Project.Path, Doc: parsed}
+	layer := Layer{Path: t.layer.Path, Doc: parsed}
+
+	if t.kind == layerGlobal {
+		if err := errors.Join(checkGlobalProfiles(parsed)...); err != nil {
+			return nil, nil, err
+		}
+		if errs := undefinedSandboxes(sandboxSources(layer, s.Project), layer, s.Project); len(errs) > 0 {
+			return nil, nil, errors.Join(errs...)
+		}
+
+		return node, parsed, nil
+	}
+
 	if errs := undefinedSandboxes(sandboxSources(s.Global, layer), layer, s.Global); len(errs) > 0 {
 		return nil, nil, errors.Join(errs...)
 	}
@@ -150,16 +155,18 @@ func (s *Store) checkRendered(data []byte) (*yaml.Node, *Document, error) {
 	return node, parsed, nil
 }
 
-// baseDocument returns the document node the new rule is appended to. The direct
-// and overwrite strategies build on cg's in-memory view; reload-merge rebases on
-// the current on-disk file and unions in-memory rules back in.
-func (s *Store) baseDocument(strategy WriteStrategy) (*yaml.Node, error) {
-	if strategy == WriteReloadMerge {
-		return s.reloadMergeBase()
-	}
-
-	if strategy == WriteDirect {
-		changed, _, err := s.CheckProjectDivergence()
+// baseDocument returns the document node a write changes. The direct and overwrite strategies
+// build on cg's in-memory view, as a copy so a write that fails leaves the view alone. Reload-merge
+// rebases on the current on-disk file and unions in-memory rules back in. Fresh reads the file and
+// nothing else.
+func (s *Store) baseDocument(t layerTarget, strategy WriteStrategy) (*yaml.Node, error) {
+	switch strategy {
+	case WriteReloadMerge:
+		return s.reloadMergeBase(t)
+	case WriteFresh:
+		return s.freshBase(t)
+	case WriteDirect:
+		changed, _, err := checkDivergence(t.layer, t.name)
 		if err != nil {
 			return nil, err
 		}
@@ -168,44 +175,66 @@ func (s *Store) baseDocument(strategy WriteStrategy) (*yaml.Node, error) {
 		}
 	}
 
-	return s.projectDocOrEmpty(), nil
+	return cloneNode(layerDocOrEmpty(t.layer)), nil
 }
 
-// projectDocOrEmpty returns the in-memory project document, or a fresh empty one
-// when no project file was present at load.
-func (s *Store) projectDocOrEmpty() *yaml.Node {
-	if s.Project.Present && s.Project.Node != nil {
-		return s.Project.Node
+// layerDocOrEmpty returns the in-memory document of a layer, or a fresh empty one when no file was
+// present at load.
+func layerDocOrEmpty(l *Layer) *yaml.Node {
+	if l.Present && l.Node != nil {
+		return l.Node
 	}
 
 	return newEmptyProjectDoc()
 }
 
-// reloadMergeBase rebases on the current on-disk project file so its hand-edits
-// and comments survive, then unions in the in-memory rules that are absent from
-// disk. The new rule is appended by the caller.
-func (s *Store) reloadMergeBase() (*yaml.Node, error) {
-	raw, err := os.ReadFile(s.Project.Path)
+// freshBase parses the layer's file as it is on disk, or starts an empty document when the file is
+// absent. The caller holds the file lock, so what it reads is what it replaces.
+func (s *Store) freshBase(t layerTarget) (*yaml.Node, error) {
+	raw, err := os.ReadFile(t.layer.Path)
 	if err != nil {
 		if os.IsNotExist(err) {
-			return s.projectDocOrEmpty(), nil
+			return newEmptyProjectDoc(), nil
 		}
-		return nil, fmt.Errorf("reading project rules: %w", err)
+		return nil, fmt.Errorf("reading %s rules: %w", t.name, err)
+	}
+
+	node, _, err := parseDocument(raw, s.tilde)
+	if err != nil {
+		return nil, fmt.Errorf("parsing on-disk %s rules %s: %w", t.name, t.layer.Path, err)
+	}
+
+	return node, nil
+}
+
+// reloadMergeBase rebases on the current on-disk file so its hand-edits
+// and comments survive, then unions in the in-memory rules that are absent from
+// disk. The new rule is added by the caller.
+func (s *Store) reloadMergeBase(t layerTarget) (*yaml.Node, error) {
+	raw, err := os.ReadFile(t.layer.Path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return cloneNode(layerDocOrEmpty(t.layer)), nil
+		}
+		return nil, fmt.Errorf("reading %s rules: %w", t.name, err)
 	}
 
 	node, disk, err := parseDocument(raw, s.tilde)
 	if err != nil {
-		return nil, fmt.Errorf("parsing on-disk project rules %s: %w", s.Project.Path, err)
+		return nil, fmt.Errorf("parsing on-disk %s rules %s: %w", t.name, t.layer.Path, err)
 	}
 	root := rootMapping(node)
 	if root == nil {
-		return nil, fmt.Errorf("on-disk project rules have no root mapping")
+		return nil, fmt.Errorf("on-disk %s rules have no root mapping", t.name)
 	}
 
-	if s.Project.Doc != nil {
-		mergeAbsent(ensureSeq(root, "allow"), s.Project.Doc.Allow, disk.Allow, false)
-		if len(s.Project.Doc.Deny) > 0 {
-			mergeAbsent(ensureSeq(root, "deny"), s.Project.Doc.Deny, disk.Deny, true)
+	if mem := t.layer.Doc; mem != nil {
+		mergeAbsent(ensureSeq(root, "allow"), SectionAllow, mem.Allow, disk.Allow)
+		if len(mem.Deny) > 0 {
+			mergeAbsent(ensureSeq(root, "deny"), SectionDeny, mem.Deny, disk.Deny)
+		}
+		if len(mem.Restrict) > 0 {
+			mergeAbsent(ensureSeq(root, "restrict"), SectionRestrict, mem.Restrict, disk.Restrict)
 		}
 	}
 
@@ -214,10 +243,10 @@ func (s *Store) reloadMergeBase() (*yaml.Node, error) {
 
 // mergeAbsent appends nodes for each rule in mem not already present in disk to
 // seq, preserving the order the in-memory rules carry.
-func mergeAbsent(seq *yaml.Node, mem, disk []Rule, isDeny bool) {
+func mergeAbsent(seq *yaml.Node, section Section, mem, disk []Rule) {
 	for i := range mem {
 		if !containsRule(disk, &mem[i]) {
-			seq.Content = append(seq.Content, buildRuleEntry(&mem[i], isDeny))
+			seq.Content = append(seq.Content, buildRuleEntry(&mem[i], section))
 		}
 	}
 }
@@ -264,9 +293,16 @@ func containsRule(rules []Rule, r *Rule) bool {
 // same rule for union purposes. A rule that names a sandbox is never the same rule as one that does
 // not, since merging them would drop the sandbox.
 func ruleEqual(a, b *Rule) bool {
-	if a.kind != b.kind || a.Sandbox != b.Sandbox {
+	return a.Sandbox == b.Sandbox && payloadEqual(a, b)
+}
+
+// payloadEqual compares two rules by kind and the matching payload alone. It is the identity that
+// add, replace, and remove use. Every other field is metadata.
+func payloadEqual(a, b *Rule) bool {
+	if a.kind != b.kind {
 		return false
 	}
+
 	switch a.kind {
 	case KindExact:
 		return slices.Equal(a.Exact, b.Exact)
@@ -283,11 +319,13 @@ func ruleEqual(a, b *Rule) bool {
 	return false
 }
 
-// buildRuleEntry builds the YAML mapping node for a rule: its single kind key, an as_basename flag
-// when set, plus any message (deny) or permit_unsafe_envs and sandbox (allow). Every scalar carries
-// an explicit !!str tag so a token like yes or 123 round-trips as a string rather than re-parsing as
-// a bool or int.
-func buildRuleEntry(rule *Rule, isDeny bool) *yaml.Node {
+// buildRuleEntry builds the YAML mapping node for a rule in a section: its single kind key, an
+// as_basename flag when set, plus any message (deny and restrict) or permit_unsafe_envs and sandbox
+// (allow). A field the section does not take is left out.
+//
+// Every scalar carries an explicit !!str tag, so a token like yes or 123 round-trips as a string
+// and does not re-parse as a bool or int.
+func buildRuleEntry(rule *Rule, section Section) *yaml.Node {
 	entry := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
 
 	switch rule.kind {
@@ -306,27 +344,27 @@ func buildRuleEntry(rule *Rule, isDeny bool) *yaml.Node {
 	if rule.AsBasename {
 		entry.Content = append(entry.Content, strScalar("as_basename"), boolScalar(true))
 	}
-	if isDeny && rule.Message != "" {
+	if section != SectionAllow && rule.Message != "" {
 		entry.Content = append(entry.Content, strScalar("message"), strScalar(rule.Message))
 	}
-	if !isDeny && len(rule.PermitUnsafeEnvs) > 0 {
+	if section == SectionAllow && len(rule.PermitUnsafeEnvs) > 0 {
 		entry.Content = append(entry.Content, strScalar("permit_unsafe_envs"), flowSeq(rule.PermitUnsafeEnvs))
 	}
-	if !isDeny && rule.Sandbox != "" {
+	if section == SectionAllow && rule.Sandbox != "" {
 		entry.Content = append(entry.Content, strScalar("sandbox"), strScalar(rule.Sandbox))
 	}
 
 	return entry
 }
 
-// canonicalizeRuleSeqs sorts and de-duplicates the deny and allow rule
+// canonicalizeRuleSeqs sorts and de-duplicates the deny, allow, and restrict rule
 // sequences in root so the written file stays tidy: entries are ordered by their
 // command text and entries equal in every field are dropped, keeping the first
 // occurrence so its comments survive. Entries that match the same command but
 // differ in any field, such as as_basename, permit_unsafe_envs, or message, are
 // distinct rules. They are all kept in their original relative order.
 func canonicalizeRuleSeqs(root *yaml.Node) {
-	for _, key := range []string{"deny", "allow"} {
+	for _, key := range []string{"deny", "allow", "restrict"} {
 		if seq := findSeq(root, key); seq != nil {
 			seq.Content = sortDedupeEntries(seq.Content)
 		}
@@ -509,10 +547,23 @@ func renderDocument(doc *yaml.Node) ([]byte, error) {
 // atomicWrite writes data to path via a temp file in the same directory and a
 // rename, creating the parent directory when absent. The rename keeps concurrent
 // readers and writers from observing a torn file.
+//
+// A symlink at path is followed, so the file it names is replaced and the link stays. An existing
+// file keeps its permission bits. A new file is created 0600.
 func atomicWrite(path string, data []byte) error {
+	path, err := resolveLink(path)
+	if err != nil {
+		return err
+	}
+
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("creating %s: %w", dir, err)
+	}
+
+	mode := os.FileMode(0o600)
+	if info, err := os.Stat(path); err == nil {
+		mode = info.Mode().Perm()
 	}
 
 	tmp, err := os.CreateTemp(dir, "approve.yaml.tmp-*")
@@ -520,6 +571,11 @@ func atomicWrite(path string, data []byte) error {
 		return fmt.Errorf("creating tmpfile: %w", err)
 	}
 	tmpPath := tmp.Name()
+	if err := tmp.Chmod(mode); err != nil {
+		tmp.Close()
+		os.Remove(tmpPath)
+		return fmt.Errorf("setting tmpfile mode: %w", err)
+	}
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		os.Remove(tmpPath)

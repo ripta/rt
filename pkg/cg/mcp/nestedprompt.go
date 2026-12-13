@@ -97,6 +97,7 @@ func entryNestedForms(entry *pendingEntry) ([]string, map[string][]int) {
 
 // declinedAsk is a command whose sandbox prompt was declined.
 type declinedAsk struct {
+	Index   int
 	Argv    []string
 	Sandbox string
 }
@@ -121,13 +122,13 @@ func nestedDeclinedError(tool string, declined []declinedAsk, pool bool) error {
 // or mistyped answer is an error, which the caller reports once every form has been read.
 //
 // A command the live rules no longer ask about gates nothing, and its answer is not read.
-func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sandboxPlan) (approved []int, declined []declinedAsk, err error) {
+func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sandboxPlan) (approved []int, declined []declinedAsk, unanswered []int, err error) {
 	asking := func(ids []int) []int {
 		return slices.DeleteFunc(slices.Clone(ids), func(i int) bool { return !slices.Contains(asks, i) })
 	}
 
 	if entry.Carry != nil {
-		return slices.DeleteFunc(slices.Clone(entry.Carry.Approved), func(i int) bool { return !slices.Contains(asks, i) }), nil, nil
+		return slices.DeleteFunc(slices.Clone(entry.Carry.Approved), func(i int) bool { return !slices.Contains(asks, i) }), nil, nil, nil
 	}
 
 	ids, members := entryNestedForms(entry)
@@ -143,12 +144,14 @@ func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sand
 				err = answerErr
 			}
 
+			unanswered = append(unanswered, cmds...)
+
 			continue
 		}
 
 		if res.Action != actionAccept {
 			for _, i := range cmds {
-				declined = append(declined, declinedAsk{Argv: call.Argvs[i], Sandbox: plans[i].Sandbox.Name})
+				declined = append(declined, declinedAsk{Index: i, Argv: call.Argvs[i], Sandbox: plans[i].Sandbox.Name})
 			}
 
 			continue
@@ -157,12 +160,12 @@ func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sand
 		approved = append(approved, cmds...)
 	}
 
-	return approved, declined, err
+	return approved, declined, unanswered, err
 }
 
 // staleNested reports why a sandbox prompt no longer describes a command, or nil when it does. The
 // retry must not run a command the user was not asked about, or that now resolves elsewhere.
-func staleNested(call approvalCall, entry *pendingEntry, i int, plan sandboxPlan, resolve approve.Resolver) *pendingRefusal {
+func staleNested(call approvalCall, entry *pendingEntry, i int, plan sandboxPlan, resolve approve.Resolver) error {
 	cmd := entry.Commands[i]
 
 	if cmd.NestedForm == "" || cmd.NestedSandbox != plan.Sandbox.Name {

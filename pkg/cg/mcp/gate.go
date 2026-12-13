@@ -110,7 +110,7 @@ type approvalCall struct {
 func newApprovalCall(req *mcpsdk.CallToolRequest, tool string, in any, argvs [][]string, resolutions []*model.Resolution, cwd string, env map[string]string) (approvalCall, error) {
 	args, err := json.Marshal(in)
 	if err != nil {
-		return approvalCall{}, fmt.Errorf("%s refused: encoding the call for approval: %w", tool, err)
+		return approvalCall{}, refuseArgvs(reasonInternal, argvs, fmt.Errorf("%s refused: encoding the call for approval: %w", tool, err))
 	}
 
 	call := approvalCall{
@@ -180,7 +180,8 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 }
 
 // check evaluates every command in the call. A nil error with a nil Pending permits execution of
-// all of them. A refusal error blocks the whole call.
+// all of them. A refusal error blocks the whole call, and every one ends with the trailer
+// refusalTrailer formats. An error that no site gave a code to reports as internal.
 //
 // A retry first redeems its pending entry, which deletes it, so a nonce works once even when the
 // rules changed in between. The live ruleset is then evaluated again. Deny and restrict win over
@@ -189,6 +190,15 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 // A retry reads its forms even when no command needs a prompt any more. A form whose commands are
 // all allowed now can still carry a remember to save.
 func (g *gate) check(call approvalCall) (gateOutcome, error) {
+	outcome, err := g.checkCall(call)
+	if err != nil {
+		return gateOutcome{}, asRefusal(call, err)
+	}
+
+	return outcome, nil
+}
+
+func (g *gate) checkCall(call approvalCall) (gateOutcome, error) {
 	if g == nil || (g.blindlyAllow && g.store == nil) {
 		return gateOutcome{}, nil
 	}
@@ -198,7 +208,7 @@ func (g *gate) check(call approvalCall) (gateOutcome, error) {
 		var err error
 		entry, err = g.pending().take(call.State, call.Tool, call.Argvs, call.Cwd, call.Env, call.Args)
 		if err != nil {
-			return gateOutcome{}, fmt.Errorf("%s refused: %w", call.Tool, err)
+			return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, err))
 		}
 	}
 
@@ -308,9 +318,9 @@ func (g *gate) decide(p policy, call approvalCall) gateDecision {
 			d.Kind = decisionRefuse
 		}
 	case len(asks) > 0 && !call.CanPrompt:
-		d.Kind, d.Err = decisionFailClosed, nestedFailClosedError(call.Tool, asks, plans)
+		d.Kind, d.Err = decisionFailClosed, refuse(reasonNoPrompt, call, nestedFailClosedError(call.Tool, asks, plans), asks...)
 	case len(needs) > 0 && !call.CanPrompt:
-		d.Kind, d.Err = decisionFailClosed, g.failClosedError(p, call.Tool)
+		d.Kind, d.Err = decisionFailClosed, refuse(reasonNoPrompt, call, g.failClosedError(p, call.Tool), needs...)
 	default:
 		d.Kind = decisionPrompt
 	}
@@ -383,8 +393,8 @@ func (g *gate) permitted(p policy, call approvalCall, verdicts []approve.Verdict
 		case plan.Ask && slices.Contains(approved, i):
 			out.Skips[i] = skipByApproval
 		case plan.Ask:
-			return gateOutcome{}, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without sandbox %q was not approved and the rules changed since; %s",
-				call.Tool, visibleArgs(call.Argvs[i]), plan.Sandbox.Name, pendingAdvice)}
+			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without sandbox %q was not approved and the rules changed since; %s",
+				call.Tool, visibleArgs(call.Argvs[i]), plan.Sandbox.Name, pendingAdvice)}, i)
 		default:
 			out.Skips[i] = plan.Skip
 		}
@@ -544,10 +554,13 @@ func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sa
 	if g.blindlyAllow {
 		v := p.rules.EvaluateAllowAll(subject, approve.CommandResolver(call.Cwd))
 		if v.Decision == approve.DecisionRefuse {
-			return v, sandboxPlan{}, refusalError(call.Tool, v)
+			return v, sandboxPlan{}, refuse(refusalReasonOf(v), call, refusalError(call.Tool, v), i)
 		}
 
 		plan, err := g.sandboxFor(p, call.Tool, v, resolved)
+		if err != nil {
+			err = refuse(reasonSandbox, call, err, i)
+		}
 
 		return v, plan, err
 	}
@@ -555,14 +568,30 @@ func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sa
 	v := p.rules.Evaluate(subject, call.Env, approve.CommandResolver(call.Cwd))
 	if v.Decision != approve.DecisionRefuse {
 		plan, err := g.sandboxFor(p, call.Tool, v, resolved)
+		if err != nil {
+			err = refuse(reasonSandbox, call, err, i)
+		}
 
 		return v, plan, err
 	}
 	if len(v.BadEnvs) > 0 {
-		return v, sandboxPlan{}, envRefusalError(call.Tool, v, p.projectPath, g.rulesHelp())
+		return v, sandboxPlan{}, refuse(reasonUnsafeEnv, call, envRefusalError(call.Tool, v, p.projectPath, g.rulesHelp()), i)
 	}
 
-	return v, sandboxPlan{}, refusalError(call.Tool, v)
+	return v, sandboxPlan{}, refuse(refusalReasonOf(v), call, refusalError(call.Tool, v), i)
+}
+
+// refusalReasonOf is the code for a deny or restrict verdict. Equally specific allow rules that
+// disagree are a tie. Several agreeing deny or restrict rules are not.
+func refusalReasonOf(v approve.Verdict) refusalReason {
+	switch {
+	case refusalStep(v) == approve.StepTieRefusal:
+		return reasonTie
+	case v.Restricted:
+		return reasonRestrict
+	default:
+		return reasonDeny
+	}
 }
 
 // refusalError builds the error for a deny or restrict match, naming the rule

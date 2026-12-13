@@ -1067,6 +1067,162 @@ allow:
 - `cg check` runs the probe in its own shell, so it labels the result as that shell's state. The
   server probes its own process at start, and the two can differ.
 
+### Managing rules with `cg rule`
+
+`cg rule` lists, adds, and removes rules without editing YAML. It writes through the same code the remember
+path uses. It keeps comments and the `tests:` section, takes a cross-process lock, and writes atomically.
+
+```sh
+cg rule ls
+cg rule add allow --kind prefix -- git status
+cg rule add deny --kind prefix --message 'use make test' -- go test
+cg rule add --global allow --kind glob --as-basename -- 'git *'
+cg rule rm deny --kind prefix -- go test
+```
+
+- `ls` shows the built-in, global, and project layers, each rule with its section. A project file that exists
+  and is ignored because an earlier candidate loads is listed as ignored.
+- `add` and `rm` take the section (`deny`, `allow`, or `restrict`), `--kind` (`exact`, `prefix`, `wrapper`,
+  `glob`, or `regex`), and the rule after `--`. An exact, prefix, or wrapper rule takes its tokens. A glob or
+  regex rule takes one pattern. The fields are `--message`, `--as-basename`, `--permit-unsafe-env` (repeatable),
+  and `--sandbox`. The loader's own checks apply, so `--message` on an allow rule is refused. The limits on each
+  field are listed under "Contract for clients".
+- Writes go to the project file. `--global` writes `~/.config/cg/approve.yaml`. The project file resolves
+  like it does for `cg mcp`, from `CLAUDE_PROJECT_DIR` or else the working directory. `--project-root` overrides
+  that, and `--project-config` picks the candidate file names. Every write prints the absolute path it changed.
+- A rule's identity is its kind and payload. Adding a rule with the same identity and every field the same
+  changes nothing and reports `unchanged`. The `permit_unsafe_envs` list is compared in order, so `[A, B]` and
+  `[B, A]` differ. Adding one that differs in any other field is refused. `--replace`
+  swaps every such entry in one write and reports `replaced`. `rm` removes every entry with that kind and payload
+  from that section of that file, and ignores the other rule flags. When none matches, it exits 1 and says where
+  the rule exists instead. Built-in rules are compiled in and cannot be removed.
+- Text output quotes a token that is empty or holds a space, comma, bracket, or quote, so `["git status"]` and
+  `[git, status]` read differently. `add` refuses an empty token.
+- Rule warnings, such as a wrapper rule ending on a bare flag, print on stderr. They do not change the exit code.
+- A running `cg mcp` never adopts a change. Restart or reconnect it. The text output says so after a write.
+- `-o json` prints each result as JSON on stdout. A refused write prints a JSON object with an `error` field
+  whose `code` is `conflict`, `not_found`, `lock_timeout`, `invalid`, or `failed`. Exit codes: 0 success, 1 a refused or
+  failed change, 2 a bad invocation or a rules file that does not load.
+- In the JSON of `add` and `rm`, `count` is the number of existing entries the write touched. It is 0 for
+  `added` and `unchanged`, the number of entries swapped out for `replaced`, and the number deleted for `removed`.
+  An `add` that reports `added` has count 0 even though it wrote one entry.
+
+### Contract for clients
+
+A client that drives `cg rule` or reads a refusal from `cg_run` or `cg_run_many` can depend on what follows. The
+version rule is the same for both surfaces. A change that renames or removes a field, a state, a section, a layer
+label, or a reason code is breaking, and bumps `version`. A field added to an object does not bump it. A client
+ignores fields it does not know.
+
+`cg rule -o json` payloads carry `"version": 1` as their first field. The version covers the three payloads, the
+`files` and `elsewhere` objects inside them, and the flags that `add` and `rm` take.
+
+How a client invokes the tool. Run `cg rule ...`, or `rt cg rule ...` under the multicall binary. A client whose
+working directory may differ from the session's project always passes `--project-root DIR`, since the project file
+is otherwise resolved from `CLAUDE_PROJECT_DIR` or the working directory. Pass `-o json`.
+
+How a rule object maps to argv. The template is:
+
+```
+cg rule add|rm SECTION --kind KIND [--global] [FLAGS] -- TOKENS...
+```
+
+- `SECTION` is `deny`, `allow`, or `restrict`. It is the `section` of a listed rule.
+- `--kind` is required and takes the `kind` of the rule object.
+- After `--` come the `tokens` of an exact, prefix, or wrapper rule, one argument each. For a glob or regex rule
+  the one argument is the `pattern`. Everything after `--` is rule payload, so a token that starts with `-` is safe.
+- `message` maps to `--message`. `as_basename: true` maps to `--as-basename`. Each entry of `permit_unsafe_envs`
+  maps to one `--permit-unsafe-env NAME`. `sandbox` maps to `--sandbox`. A field that is absent is not passed.
+- `--global` is passed when the entry's `layer` is `global`. A `project` layer passes nothing. The `builtin` layer
+  cannot be written.
+- The store rejects a rule whose fields the section does not take. Each case is `invalid`, and nothing is written.
+  - `--message` is valid on `deny` and `restrict`. It is refused on `allow`.
+  - `--permit-unsafe-env` is valid on `allow` only.
+  - `--sandbox` is valid on an `allow` rule of kind `exact`, `prefix`, `glob`, or `regex`. It is refused on `deny`,
+    on `restrict`, and on a `wrapper`. The name must be defined under `sandboxes` in the target file, which must be
+    `version: 2`. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
+  - `--as-basename` is valid on `glob` and `regex` rules only, in any section. It is refused on `exact`, `prefix`,
+    and `wrapper`, where the first token's shape already picks the form.
+  - `--kind wrapper` is valid in `allow` only.
+  - An `allow` rule's first token must not start with `-`.
+  - A token of an `exact`, `prefix`, or `wrapper` rule must not be empty.
+- `rm` accepts the same flags and ignores all but `--kind`, the payload, and `--global`, because a rule's identity
+  is its kind and payload.
+- `add --replace` swaps every existing entry that has the same kind and payload but other fields.
+
+The payloads:
+
+- `ls` prints `version`, `project_root`, `paths` (`global` and `project`, the files that `add` and `rm` write),
+  `files`, and `rules`. Each entry of `files` has `layer`, `path`, and `state`, which is `loaded`, `absent`, or
+  `shadowed`. Each entry of `rules` has `layer` (`builtin`, `global`, or `project`), `section` (`deny`, `allow`, or
+  `restrict`), and `rule`.
+- A `rule` object has `kind` (`exact`, `prefix`, `wrapper`, `glob`, or `regex`). It has `tokens` for the first
+  three kinds and `pattern` for the other two. It has `message`, `as_basename`, `permit_unsafe_envs`, and `sandbox`
+  when set. Its fields are the ones `add` and `rm` take.
+- `add` and `rm` print `version`, `outcome` (`added`, `unchanged`, `replaced`, or `removed`), `layer`, `section`,
+  `path`, `rule`, `count`, `restart_required`, and `warnings` when there are any. `path` is the absolute path of
+  the file the write targeted. `restart_required` is false only for `unchanged`. A running `cg mcp` adopts a
+  change only after a restart or reconnect.
+- A refused write prints `version`, `error` (`code` and `message`), `layer`, `section`, `path`, and `rule`. `path`
+  is always present. It is the absolute path of the file the write targeted, even when the file does not exist or
+  the rule never reached it. A refusal adds `existing`, a rule object, for `conflict`, and `elsewhere`, a list of
+  `layer` and `section`, for `not_found`.
+- The `error.code` is one of five values. A client treats a code it does not know as a failure to show.
+  - `conflict` means the same kind and payload exists with other fields. `existing` holds the first such entry.
+    Calling again with `--replace` swaps every such entry for the new rule.
+  - `not_found` means `rm` matched nothing in that section of that file. `elsewhere` lists where the same kind and
+    payload exist. An entry with layer `builtin` means the rule is compiled in and cannot be removed. Any other
+    entry says which layer and section to aim at instead.
+  - `invalid` means the rule itself is rejected for its content, such as `message` on an allow rule, an empty
+    token, a field the section does not take, or a `sandbox` the file does not define. The same call fails again.
+    The rule must change.
+  - `lock_timeout` means another process held the rules file lock. The same call can be retried.
+  - `failed` means any other failure, such as an I/O error. Show the
+    `message`.
+- Exit 0 is success. Exit 1 is a refused or failed change, and its JSON is on stdout. Exit 2 is a bad invocation or
+  a rules file that does not load. It prints no JSON and carries no version. Its text is on stderr, and stdout is
+  empty, even under `-o json`.
+- A client reads stdout as JSON only after an exit of 0 or 1. Any other outcome is not a JSON answer, and the client
+  shows stderr. That includes a `cg` build that has no `cg rule`. Such a build fails before it prints JSON, with
+  empty stdout and a non-zero exit. Its stderr holds a usage error, such as `unknown command "rule"`, or `unknown
+  flag` or `unknown shorthand flag` for a flag it does not know. This build has no such outcome to show, so the
+  exit code of an older build is not part of the contract. The current build's usage errors are the exit 2 above.
+
+Every refusal that `cg_run` and `cg_run_many` return ends with one more line, the trailer. The line starts with
+`cg-refusal: ` and holds one line of JSON. It is the last line of the error text. A client reads the last line only.
+Text above it can hold a line with the same prefix, such as a rule's `message`, so a client must not search for one.
+
+```
+cg_run refused: command was declined at the approval prompt
+cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["echo","hi"]]}
+```
+
+- `version` is 1. It has its own number, apart from the `cg rule` payloads. The version rule above applies to it.
+- `argv` is the first refused command and `argvs` lists every refused command in command order. `argv` is always
+  the first entry of `argvs`, and `argvs` is never empty. An entry can itself be an empty array. An `internal`
+  refusal for a call that holds no commands carries `"argv":[]` and `"argvs":[[]]`. A client ignores an empty entry. A command is the one the caller typed, even when a wrapper
+  rule peeled an inner command out of it. A pool that is refused for one command lists that command alone.
+- Quotes, newlines, and U+2028 inside an argument are escaped, so the trailer stays on one line. A byte that is not
+  valid UTF-8 becomes U+FFFD. A long argument appears whole, and appears twice, in `argv` and in `argvs`.
+- `reason` is one of these codes. A client treats a code it does not know as a refusal it cannot classify.
+  - `declined` means the user declined or cancelled an approval prompt. `argvs` lists the declined commands.
+  - `deny` means a deny rule matched.
+  - `restrict` means a restrict rule matched and no allow rule did.
+  - `unsafe_env` means the env override sets a variable that no rule permits.
+  - `no_prompt` means a command needs approval and the client cannot prompt. `argvs` lists the commands that need it.
+  - `sandbox` means the sandbox that a rule names cannot be applied.
+  - `sandbox_declined` means the user would not let a command run without its sandbox, and no plain command was
+    declined. When a call has both kinds of decline, the code is `declined` and `argvs` lists the plain ones.
+  - `stale` means an approval no longer describes the call. The nonce is unknown or expired, the call or the rules
+    changed, or the client left a prompt unanswered. Call the tool again to be prompted afresh. When one prompt is
+    unanswered and another was declined, the refusal is `stale`, and the declined commands appear in neither its
+    text nor its `argvs`.
+  - `tie` means equally specific allow rules disagree about the command.
+  - `internal` means cg failed. It is never a statement about the command.
+- An error that is not a refusal has no trailer. That covers a bad argument, a failure after the command was
+  allowed, a result that reports a start error, the errors of `cg_check` and the verdict text it returns, and a
+  protocol error from a failed prompt.
+
 ### Tests
 
 A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected

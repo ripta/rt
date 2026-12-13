@@ -575,6 +575,7 @@ func TestApprovalRound(t *testing.T) {
 				if !strings.Contains(err.Error(), test.WantErrWarning) {
 					t.Errorf("retry error = %q, want it to carry the remember warning %q", err, test.WantErrWarning)
 				}
+				assertWarningAboveTrailer(t, err.Error(), test.WantErrWarning)
 			} else if err != nil {
 				t.Fatalf("retry: %v", err)
 			}
@@ -1139,7 +1140,8 @@ func TestApprovalRoundStaleRefusalReadsReasonFirst(t *testing.T) {
 	moved.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
 	_, err = g.check(moved)
-	want := "cg_run refused: the command now resolves to a different executable than the one that was shown; call the tool again to be prompted afresh"
+	want := "cg_run refused: the command now resolves to a different executable than the one that was shown; call the tool again to be prompted afresh\n" +
+		`cg-refusal: {"version":1,"reason":"stale","argv":["echo","hi"],"argvs":[["echo","hi"]]}`
 	if err == nil || err.Error() != want {
 		t.Fatalf("err = %v, want %q", err, want)
 	}
@@ -1194,6 +1196,12 @@ func TestRememberFailureProjectChanged(t *testing.T) {
 	want = "skipping remember: rule [echo, hi] was not saved because /p/.cg.yaml changed on disk since the approval was requested"
 	if got != want {
 		t.Errorf("rememberFailure = %q, want %q", got, want)
+	}
+
+	got = rememberFailure("/p/.cg.yaml", retryable, fmt.Errorf("appending: %w", approve.ErrLockTimeout))
+	want = "skipping remember: /p/.cg.yaml is locked by another cg process that is still writing it; " + pendingAdvice
+	if got != want {
+		t.Errorf("rememberFailure(lock timeout) = %q, want %q", got, want)
 	}
 
 	if got := rememberFailure("/p", retryable, errors.New("boom")); got != "remember write failed: boom" {

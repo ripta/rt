@@ -120,10 +120,13 @@ const (
 const (
 	GlobalLayerLabel  = "global"
 	ProjectLayerLabel = "project"
-	builtinLayerLabel = "builtin"
+	BuiltinLayerLabel = "builtin"
 )
 
 // RuleFile is one rules file candidate and what became of it. Layer is a layer label.
+//
+// It is part of the versioned `cg rule` JSON. A rename of a JSON tag, a state string, or a layer
+// label is a breaking change.
 type RuleFile struct {
 	Layer string        `json:"layer"`
 	Path  string        `json:"path"`
@@ -524,6 +527,12 @@ func assembleRules(global, project Layer, projectRoot string, env *tildeEnv) *Ru
 	}
 
 	return rs
+}
+
+// mergedRules assembles the ruleset of the store's current layers, for a caller that reads provenance the
+// frozen ruleset has lost. The caller holds s.mu.
+func (s *Store) mergedRules() *Ruleset {
+	return assembleRules(s.Global, s.Project, s.projectRoot, s.tilde)
 }
 
 // appendLayer appends src to dst and marks each appended rule with the layer it came from.

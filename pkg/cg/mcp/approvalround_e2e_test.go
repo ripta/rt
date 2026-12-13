@@ -121,8 +121,9 @@ var approvalE2ETests = []approvalE2ETest{
 		Project:  "version: 1\n",
 		Approval: decline(),
 
-		WantForms:   1,
-		WantRefusal: "cg_run refused: command was declined at the approval prompt",
+		WantForms: 1,
+		WantRefusal: "cg_run refused: command was declined at the approval prompt\n" +
+			`cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["echo","hi"]]}`,
 	},
 	{
 		Name:     "remember writes a rule that goes live",

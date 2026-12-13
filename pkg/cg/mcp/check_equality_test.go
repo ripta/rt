@@ -136,8 +136,14 @@ func assertVerdictIsRun(t *testing.T, live checkVerdict, outcome gateOutcome, er
 
 	switch {
 	case err != nil:
-		if live.Decision != "refuse" || live.Refusal != err.Error() {
-			t.Errorf("live = %s %q, want cg_run's refusal %q", live.Decision, live.Refusal, err)
+		if live.Decision != "refuse" || live.Refusal != refusalText(err) {
+			t.Errorf("live = %s %q, want cg_run's refusal %q", live.Decision, live.Refusal, refusalText(err))
+		}
+		if payload := decodeTrailer(t, err.Error()); payload.Reason == string(reasonInternal) {
+			t.Errorf("cg_run's refusal %q reports internal, want a code of its own", err)
+		}
+		if strings.Contains(live.Refusal, refusalPrefix) {
+			t.Errorf("live refusal %q holds the trailer", live.Refusal)
 		}
 	case outcome.Pending != nil:
 		if live.Decision != "prompt" {

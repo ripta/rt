@@ -202,6 +202,9 @@ type Store struct {
 	// opts are the load options, with the project root and global path resolved. See LoadOptions.
 	opts LoadOptions
 
+	// lock bounds the wait for the rules file's directory lock. See dirLock.
+	lock dirLock
+
 	mu    sync.Mutex
 	rules atomic.Pointer[Ruleset]
 }

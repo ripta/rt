@@ -114,7 +114,7 @@ func builtinDenyRules() []Rule {
 
 	rules := make([]Rule, len(tokens))
 	for i, t := range tokens {
-		rules[i] = Rule{Prefix: t, kind: KindPrefix}
+		rules[i] = Rule{Prefix: t, kind: KindPrefix, layer: layerBuiltin}
 		compileMatch(&rules[i], "")
 	}
 

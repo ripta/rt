@@ -1,0 +1,32 @@
+env HOME=$WORK/home
+mkdir $WORK/home
+mkdir $WORK/proj
+
+exec cg rule ls --project-root $WORK/proj
+stdout 'builtin: \(compiled in\)'
+stdout 'project: '
+stdout '\(absent\)'
+
+exec cg rule add allow --kind prefix --project-root $WORK/proj -- git status
+stdout 'added: allow prefix \[git, status\]'
+stdout 'Restart or reconnect'
+grep 'git' $WORK/proj/.cg.yaml
+
+exec cg rule add allow --kind prefix --project-root $WORK/proj -- git status
+stdout 'unchanged:'
+
+! exec cg rule add allow --kind prefix --message nope --project-root $WORK/proj -- make
+stderr 'cannot add rule:'
+
+! exec cg rule add allow --project-root $WORK/proj -- make
+stderr '--kind is required'
+
+exec cg rule ls -o json --project-root $WORK/proj
+stdout '"version": 1'
+stdout '"kind": "prefix"'
+
+exec cg rule rm allow --kind prefix --project-root $WORK/proj -- git status
+stdout 'removed:'
+
+! exec cg rule rm allow --kind prefix --project-root $WORK/proj -- git status
+stderr 'no allow rule prefix \[git, status\]'
