@@ -304,3 +304,193 @@ func TestNoteRmInvalidIDExit2(t *testing.T) {
 		t.Errorf("stderr = %q, want invalid-id message", stderr)
 	}
 }
+
+func TestNoteLsValueAloneFilter(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	stdout, _, err := runCgSplit("note", "ls", "--json", "-k", "="+noteCommitB96)
+	if err != nil {
+		t.Fatalf("note ls -k =value: %v", err)
+	}
+
+	var res noteListResult
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("unmarshal %q: %v", stdout, err)
+	}
+	if got := noteIDs(res.Notes); got != "BBBBBB,AAAAAA" {
+		t.Errorf("ls -k =value = %q, want BBBBBB,AAAAAA", got)
+	}
+}
+
+type noteLsFilterTest struct {
+	name string
+	args []string
+	want string
+}
+
+var noteLsFilterTests = []noteLsFilterTest{
+	{name: "value alone is exact", args: []string{"-k", "=12"}, want: "DDDDDD"},
+	{name: "prefix alone", args: []string{"--value-prefix", "b96db30"}, want: "BBBBBB,AAAAAA"},
+	{name: "prefix under a key", args: []string{"-k", "commit", "--value-prefix", "b96db30"}, want: "AAAAAA"},
+}
+
+func TestNoteLsValueFilters(t *testing.T) {
+	for _, tt := range noteLsFilterTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			seedDriftedNotes(t)
+
+			stdout, _, err := runCgSplit(append([]string{"note", "ls", "--json"}, tt.args...)...)
+			if err != nil {
+				t.Fatalf("note ls %v: %v", tt.args, err)
+			}
+
+			var res noteListResult
+			if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+				t.Fatalf("unmarshal %q: %v", stdout, err)
+			}
+			if got := noteIDs(res.Notes); got != tt.want {
+				t.Errorf("note ls %v = %q, want %q", tt.args, got, tt.want)
+			}
+		})
+	}
+}
+
+type noteLsUsageTest struct {
+	name       string
+	args       []string
+	wantStderr string
+}
+
+var noteLsUsageTests = []noteLsUsageTest{
+	{name: "exact value with a prefix", args: []string{"-k", "pr=12", "--value-prefix", "1"}, wantStderr: "not both"},
+	{name: "empty prefix", args: []string{"--value-prefix", ""}, wantStderr: "must not be empty"},
+}
+
+func TestNoteLsValueFilterUsageErrors(t *testing.T) {
+	for _, tt := range noteLsUsageTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			seedDriftedNotes(t)
+
+			stdout, stderr, err := runCgSplit(append([]string{"note", "ls"}, tt.args...)...)
+			assertExitCode(t, err, 2)
+			if !strings.Contains(stderr, tt.wantStderr) {
+				t.Errorf("stderr = %q, want it to contain %q", stderr, tt.wantStderr)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want no notes on a usage error", stdout)
+			}
+		})
+	}
+}
+
+func TestNoteKeys(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	stdout, _, err := runCgSplit("note", "keys")
+	if err != nil {
+		t.Fatalf("note keys on an empty store: %v", err)
+	}
+	if stdout != "" {
+		t.Errorf("note keys on an empty store = %q, want nothing", stdout)
+	}
+
+	seedDriftedNotes(t)
+
+	stdout, _, err = runCgSplit("note", "keys")
+	if err != nil {
+		t.Fatalf("note keys: %v", err)
+	}
+	if want := "NOTES  KEY\n    2  commit\n    2  pr\n    1  git_commit\n"; stdout != want {
+		t.Errorf("note keys =\n%s\nwant\n%s", stdout, want)
+	}
+
+	stdout, _, err = runCgSplit("note", "keys", "--json")
+	if err != nil {
+		t.Fatalf("note keys --json: %v", err)
+	}
+
+	var res noteKeysResult
+	if err := json.Unmarshal([]byte(stdout), &res); err != nil {
+		t.Fatalf("unmarshal %q: %v", stdout, err)
+	}
+	if len(res.Keys) != 3 || res.Keys[0] != (NoteKeyCount{Key: "commit", Notes: 2}) {
+		t.Errorf("note keys --json = %+v, want three keys led by commit", res.Keys)
+	}
+}
+
+// TestNoteAddReportsNewKey proves the writer learns of a new key on stderr, while stdout stays the
+// bare ID that scripts read.
+func TestNoteAddReportsNewKey(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	stdout, stderr, err := runCgSplit("note", "add", "-k", "sha="+noteCommitB96, "drifted")
+	if err != nil {
+		t.Fatalf("note add: %v", err)
+	}
+
+	id := strings.TrimSpace(stdout)
+	if !IsValidRunID(id) {
+		t.Fatalf("add printed %q, want only a note ID", stdout)
+	}
+	if want := "note " + id + ": no other note carries the key \"sha\". Keys in use: commit (2), pr (2), git_commit (1). Run `cg note keys` for the full list.\n"; stderr != want {
+		t.Errorf("stderr = %q, want %q", stderr, want)
+	}
+
+	_, stderr, err = runCgSplit("note", "add", "-k", "commit="+noteCommitF9B, "known key")
+	if err != nil {
+		t.Fatalf("note add: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want nothing for a key in use", stderr)
+	}
+}
+
+func TestNoteAddJSONCarriesNewKeys(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	stdout, stderr, err := runCgSplit("note", "add", "--json", "-k", "sha=x", "drifted")
+	if err != nil {
+		t.Fatalf("note add --json: %v", err)
+	}
+	if stderr != "" {
+		t.Errorf("stderr = %q, want the report in the JSON only", stderr)
+	}
+
+	var added AddedNote
+	if err := json.Unmarshal([]byte(stdout), &added); err != nil {
+		t.Fatalf("unmarshal %q: %v", stdout, err)
+	}
+	if !IsValidRunID(added.ID) || len(added.NewKeys) != 1 || added.NewKeys[0] != "sha" || len(added.KeysInUse) != 3 {
+		t.Errorf("note add --json = %+v, want an ID, new key sha, and three keys in use", added)
+	}
+}
+
+type noteHelpTest struct {
+	name string
+	args []string
+}
+
+var noteHelpTests = []noteHelpTest{
+	{name: "note", args: []string{"note", "--help"}},
+	{name: "note add", args: []string{"note", "add", "--help"}},
+	{name: "note keys", args: []string{"note", "keys", "--help"}},
+}
+
+func TestNoteHelpNamesRecommendedKeys(t *testing.T) {
+	for _, tt := range noteHelpTests {
+		t.Run(tt.name, func(t *testing.T) {
+			stdout, _, err := runCgSplit(tt.args...)
+			if err != nil {
+				t.Fatalf("%v: %v", tt.args, err)
+			}
+			if !strings.Contains(stdout, NoteKeyGuidance) {
+				t.Errorf("%v help does not carry the recommended keys:\n%s", tt.args, stdout)
+			}
+		})
+	}
+}
