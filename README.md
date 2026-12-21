@@ -435,7 +435,8 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers nineteen tools:
+The server registers nineteen tools. It also registers two diagnostic probes
+that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 
 | Tool | Purpose |
 |------|---------|
