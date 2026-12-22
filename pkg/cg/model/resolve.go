@@ -632,26 +632,10 @@ func formatLsCommand(cmd []string) string {
 	return escapeLsControlChars(EscapeArgs(cmd))
 }
 
-// escapeLsControlChars replaces literal backslash, newline, carriage return,
-// and tab bytes in s with their two-character escapes, backslash first so the
-// escapes it introduces aren't themselves re-escaped.
+// escapeLsControlChars escapes the backslash and every control character in s,
+// so a recorded command cannot write escape sequences to the terminal.
 func escapeLsControlChars(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return escapeControlChars(s)
 }
 
 // formatPoolCounts renders a pool's member tally, like "6 runs: 4 ok, 1
