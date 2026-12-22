@@ -15,12 +15,12 @@ var steeringTests = []steeringTest{
 	{
 		Name: "instructions",
 		Text: func(*testing.T) string { return serverInstructions("") },
-		Want: []string{"Prefer cg_run or cg_run_many over your shell tool", "Use your shell tool for", "no shell"},
+		Want: []string{"Use cg_run or cg_run_many for builds", "Use your shell tool for", "no shell"},
 	},
 	{
 		Name: "cg_run",
 		Text: func(t *testing.T) string { return toolDescription(t, "cg_run") },
-		Want: []string{"Prefer this over your shell tool", "Use your shell tool for", "no shell"},
+		Want: []string{"Use cg_run for builds", "Use your shell tool for", "no shell"},
 	},
 	{
 		Name: "cg_run_many",
