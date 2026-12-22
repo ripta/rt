@@ -451,13 +451,7 @@ func lsRowValues(r lsRow, now time.Time) (state, exit, runtime, system, user, co
 // tab embedded in an argument can't split the row across physical lines or
 // misalign the tabwriter's columns.
 func formatLsCommand(cmd []string) string {
-	return escapeLsControlChars(EscapeArgs(cmd))
-}
-
-// escapeLsControlChars escapes the backslash and every control character in s,
-// so a recorded command cannot write escape sequences to the terminal.
-func escapeLsControlChars(s string) string {
-	return escapeControlChars(s)
+	return escapeControlChars(EscapeArgs(cmd))
 }
 
 // formatPoolCounts renders a pool's member tally, like "6 runs: 4 ok, 1

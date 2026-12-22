@@ -1349,26 +1349,3 @@ func TestLsCommandCwdFilterSymlink(t *testing.T) {
 		t.Errorf("--cwd %s (real) = %q, want AAAAAA (recorded cwd was the symlink %s)", real, stdout, link)
 	}
 }
-
-func TestEscapeLsControlChars(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name string
-		in   string
-		want string
-	}{
-		{name: "plain text unchanged", in: "hello world", want: "hello world"},
-		{name: "newline", in: "line one\nline two", want: `line one\nline two`},
-		{name: "tab", in: "col1\tcol2", want: `col1\tcol2`},
-		{name: "carriage return", in: "a\rb", want: `a\rb`},
-		{name: "literal backslash", in: `C:\path`, want: `C:\\path`},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := escapeLsControlChars(tt.in); got != tt.want {
-				t.Errorf("escapeLsControlChars(%q) = %q, want %q", tt.in, got, tt.want)
-			}
-		})
-	}
-}

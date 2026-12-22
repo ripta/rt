@@ -26,9 +26,8 @@ type searchInput struct {
 	Limit           int    `json:"limit,omitempty" jsonschema:"maximum number of records to return; default 20, max 1000"`
 }
 
-// searchRecord and searchOutput are the wire shapes for `cg_search`. They alias the shared engine
-// types so the MCP response and `cg search -o json` stay identical.
-type searchRecord = model.SearchRecord
+// searchOutput is the wire shape for `cg_search`. It aliases the shared engine type so the MCP
+// response and `cg search -o json` stay identical.
 type searchOutput = model.SearchResult
 
 func registerSearch(s *mcpsdk.Server) {
