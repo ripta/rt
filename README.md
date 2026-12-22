@@ -527,7 +527,7 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers nineteen tools. It also registers two diagnostic probes
+The server registers twenty tools. It also registers two diagnostic probes
 that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 
 | Tool | Purpose |
@@ -544,6 +544,7 @@ that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 | `cg_stdout` | Fetch captured stdout with byte limits and head/tail windowing. |
 | `cg_stderr` | Fetch captured stderr with byte limits and head/tail windowing. |
 | `cg_grep` | Search captured output and return matching lines. |
+| `cg_search` | Find the runs and notes that hold a string, across every run's output, command line, and every note, as `cg search -o json` does. |
 | `cg_prune` | Evict runs by count or age. |
 | `cg_stats` | Report how long earlier runs of a command took, as `cg stats -o json` does. |
 | `cg_note_add` | Record a free-form note with an optional set of `key=value` tags. Reports a key that no other note carries, with the keys in use. |
@@ -556,9 +557,9 @@ Sharing depends on both sides resolving the same `TMPDIR`. A sandboxed shell,
 such as Claude Code's Bash tool, usually gets its own `TMPDIR` while the MCP
 server keeps the user's. `cg_info` reports the server's `capture_root`. Setting
 `TMPDIR` to its parent lets the CLI read the server's runs, so an agent can
-script `cg meta`, `cg grep`, and `cg wait` over many runs and keep their output
-out of its context. The sandbox usually blocks writes there, so start runs with
-`cg_run` or `cg_run_many`.
+script `cg meta`, `cg grep`, `cg search -o json`, and `cg wait` over many runs
+and keep their output out of its context. The sandbox usually blocks writes
+there, so start runs with `cg_run` or `cg_run_many`.
 
 The notes store is shared the same way capture runs are. A note written with
 `cg note add` is visible to `cg_note_list`, and a note written by `cg_note_add`

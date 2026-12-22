@@ -25,6 +25,19 @@ const (
 	listKindPool = "pool"
 )
 
+// clampListLimit applies the limit rule the list-shaped tools share. A limit of 0 or less means
+// the default, and one above the cap means the cap.
+func clampListLimit(limit int) int {
+	if limit <= 0 {
+		return defaultListLimit
+	}
+	if limit > maxListLimit {
+		return maxListLimit
+	}
+
+	return limit
+}
+
 // listInput is the argument shape for `cg_list`.
 type listInput struct {
 	Limit     int    `json:"limit,omitempty" jsonschema:"maximum number of runs to return; default 20, max 1000"`
@@ -79,13 +92,7 @@ func registerList(s *mcpsdk.Server) {
 }
 
 func handleList(_ context.Context, _ *mcpsdk.CallToolRequest, in listInput) (*mcpsdk.CallToolResult, listOutput, error) {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultListLimit
-	}
-	if limit > maxListLimit {
-		limit = maxListLimit
-	}
+	limit := clampListLimit(in.Limit)
 
 	poolFilter := in.Pool
 	switch {
