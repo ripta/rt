@@ -26,6 +26,8 @@ func ScanTaskRuns() (map[string]string, error) {
 		var id string
 
 		switch {
+		case r.pool != nil:
+			id = r.pool.TaskID
 		case r.meta != nil:
 			id = r.meta.TaskID
 		case r.debug != nil:
@@ -42,9 +44,11 @@ func ScanTaskRuns() (map[string]string, error) {
 	return out, nil
 }
 
-// TaskRun is one run as a restarted server reads it to answer for the task that started it. State is
-// one of the RunState constants. Meta is set for a finished run, Debug for one that failed to start,
-// and Start for one that was still running when its directory was read.
+// TaskRun is one run or pool as a restarted server reads it to answer for the task that started it.
+// State is one of the RunState constants. Meta is set for a finished run, Debug for one that failed to
+// start, and Start for one that was still running when its directory was read. Pool is set instead of
+// those for a pool that started, whatever state it is in. A pool that failed to start has a Debug
+// record like a run's, whose TaskTool says it was a pool.
 type TaskRun struct {
 	ID    string
 	Dir   string
@@ -52,11 +56,15 @@ type TaskRun struct {
 	Meta  *Meta
 	Debug *StartDebug
 	Start *StartInfo
+	Pool  *PoolManifest
 }
 
-// Info returns the shared start-time record of the run, or nil when no record survived.
+// Info returns the shared start-time record of the run, or nil when no record survived. A pool has no
+// run record, so it reports its manifest's task fields, with the manifest's id, start, and directory.
 func (r *TaskRun) Info() *RunInfo {
 	switch {
+	case r.Pool != nil:
+		return &RunInfo{ID: r.Pool.ID, Cwd: r.Pool.Cwd, SessionID: r.Pool.SessionID, StartedAt: r.Pool.StartedAt, TaskInfo: r.Pool.TaskInfo}
 	case r.Meta != nil:
 		return &r.Meta.RunInfo
 	case r.Debug != nil:
@@ -93,6 +101,12 @@ func ReadTaskRun(id string) (*TaskRun, error) {
 		run.State, run.Debug = RunStateFailed, d
 
 	case errors.Is(err, ErrIncompleteRun):
+		if m, perr := ReadPoolManifest(dir); perr == nil {
+			run.State, run.Pool = PoolState(dir, m), m
+
+			return run, nil
+		}
+
 		hasLock := LockFileExists(dir)
 		abandoned := RunLockReleased(dir)
 

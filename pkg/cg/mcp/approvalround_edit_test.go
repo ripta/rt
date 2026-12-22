@@ -1037,3 +1037,41 @@ func TestHomeProgramEditBackToAbsolutePathSaves(t *testing.T) {
 		t.Errorf("the second command = %+v, %v; want the remembered rule to allow it", again, err)
 	}
 }
+
+// TestSecondRoundRunsTheCommandsOfASkippedForm covers a failed remember that the second round does not
+// ask about, because the key limit has no room for it. The user accepted that form, so its command
+// runs and the warning says the remember was skipped. The test would catch a skipped form whose
+// command the second round counts as never approved, which refuses it as stale after the user
+// answered every form the client could show.
+func TestSecondRoundRunsTheCommandsOfASkippedForm(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	g := newTestGateAt(t, t.TempDir(), "version: 1\n", false)
+
+	call := multiRound(testCall(echoHi, []string{"printf", "x"}))
+	call.KeyLimit = 1
+	pending := firstRound(t, g, call)
+
+	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, nope]", "allow_extra_args": true}),
+		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, nope]", "allow_extra_args": true}),
+	}))
+	if err != nil || second.Pending == nil {
+		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
+	}
+
+	if len(second.Pending.InputRequests) != 1 {
+		t.Fatalf("round 2 forms = %d, want the one the key limit allows", len(second.Pending.InputRequests))
+	}
+
+	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+		"approval-1": accept(map[string]any{"remember": rememberNo}),
+	}))
+	if err != nil || final.Pending != nil {
+		t.Fatalf("round 2 retry = %+v, %v; want both commands to run", final, err)
+	}
+
+	if !strings.Contains(final.Warning, "skipping remember") {
+		t.Errorf("warning = %q, want the skipped remember named", final.Warning)
+	}
+}

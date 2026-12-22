@@ -44,11 +44,17 @@ type RunInfo struct {
 // WaitUntil is the instant the starting call's wait ends. WaitTimeoutMs is the wait that call
 // applied, and zero means the call did not wait. ExcerptBytes and ExcerptFrom are the excerpt
 // arguments the call carried, so the rebuilt result reads the same windows.
+//
+// ExcerptBytes is a pointer because a pool treats an explicit zero as "no excerpts" and an absent
+// value as the default. Nil means the record carries no value, which every record written before the
+// field existed does. TaskTool names the tool whose call started the task, so a lookup can tell a
+// pool's record from a single run's when the pool never reached a manifest.
 type TaskInfo struct {
 	TaskID        string     `json:"task_id,omitempty"`
+	TaskTool      string     `json:"task_tool,omitempty"`
 	WaitUntil     *time.Time `json:"wait_until,omitempty"`
 	WaitTimeoutMs int        `json:"wait_timeout_ms,omitempty"`
-	ExcerptBytes  int        `json:"excerpt_bytes,omitempty"`
+	ExcerptBytes  *int       `json:"excerpt_bytes,omitempty"`
 	ExcerptFrom   string     `json:"excerpt_from,omitempty"`
 }
 

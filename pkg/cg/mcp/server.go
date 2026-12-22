@@ -177,8 +177,12 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 
 	reg := newRunRegistry()
 	origin := runOrigin{SessionID: sessionID, Supervisor: supervisor}
-	registerRun(s, reg, g, origin, newTaskApprovals(layer, cfg.loc))
-	registerRunMany(s, reg, g, origin)
+
+	// One set of offers serves both tools, since building it points the layer's unknown-id lookup at
+	// it. A second one would replace the first.
+	tasks := newTaskApprovals(layer, cfg.loc)
+	registerRun(s, reg, g, origin, tasks)
+	registerRunMany(s, reg, g, origin, tasks)
 	registerList(s)
 	registerMeta(s)
 	registerStats(s)

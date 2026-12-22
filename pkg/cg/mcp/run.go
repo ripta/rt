@@ -180,7 +180,7 @@ func runApproved(ctx context.Context, reg *runRegistry, reporter func(dir string
 	now := time.Now
 	if stamp != nil {
 		now = stamp.Now
-		opts.TaskInfo = taskInfoFor(stamp, now(), wait, timeoutMs, excerpt, in.ExcerptFrom)
+		opts.TaskInfo = taskInfoFor(stamp, "cg_run", now(), wait, timeoutMs, excerpt, in.ExcerptFrom)
 	}
 
 	run, err := model.RunSupervised(launch.Argv, opts)
@@ -235,7 +235,7 @@ func runApproved(ctx context.Context, reg *runRegistry, reporter func(dir string
 
 // taskInfoFor builds what a run started by a task records. The wait ends timeoutMs after the run
 // starts. With wait=false it ends at the start, and no timeout is recorded.
-func taskInfoFor(stamp *taskStamp, start time.Time, wait bool, timeoutMs, excerpt int, excerptFrom string) model.TaskInfo {
+func taskInfoFor(stamp *taskStamp, tool string, start time.Time, wait bool, timeoutMs, excerpt int, excerptFrom string) model.TaskInfo {
 	until := start
 	if wait {
 		until = start.Add(time.Duration(timeoutMs) * time.Millisecond)
@@ -243,7 +243,7 @@ func taskInfoFor(stamp *taskStamp, start time.Time, wait bool, timeoutMs, excerp
 
 	until = until.UTC()
 
-	info := model.TaskInfo{TaskID: stamp.TaskID, WaitUntil: &until, ExcerptBytes: excerpt, ExcerptFrom: excerptFrom}
+	info := model.TaskInfo{TaskID: stamp.TaskID, TaskTool: tool, WaitUntil: &until, ExcerptBytes: &excerpt, ExcerptFrom: excerptFrom}
 	if wait {
 		info.WaitTimeoutMs = timeoutMs
 	}

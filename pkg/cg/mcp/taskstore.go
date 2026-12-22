@@ -18,8 +18,11 @@ import (
 // task path never holds fewer waiting approvals than the synchronous path. It also holds an hour of
 // fetched results at one approval a minute, which is more than a person answers, so a fetched task
 // inside its retention hour is rarely dropped for the cap. A held result carries at most two
-// excerpts of 16 KiB each, so the cap keeps the records near 2 MiB. The size of a held pool result
-// was not measured.
+// excerpts of 16 KiB each, so the cap keeps the records near 2 MiB.
+//
+// A held pool result is larger, since it lists every command. A test builds the worst case, 500
+// commands of 1 KiB with both excerpts at 16 KiB. It measures about 330 KB, so 64 held results stay
+// near 21 MB.
 const maxTasks = 64
 
 // taskRetention is how long a task stays after a client fetched its terminal status. A task nobody

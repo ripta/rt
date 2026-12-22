@@ -14,6 +14,8 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
+	"github.com/ripta/rt/pkg/cg/model"
 )
 
 // teeTransport wraps the client's transport and reports the id of every task a response carries.
@@ -69,8 +71,16 @@ type taskClient struct {
 func connectTaskClient(t *testing.T, g *gate, now func() time.Time) *taskClient {
 	t.Helper()
 
+	return connectTaskClientWith(t, g, now, nil)
+}
+
+// connectTaskClientWith is connectTaskClient with the supervisor identity the server checks before
+// every spawn.
+func connectTaskClientWith(t *testing.T, g *gate, now func() time.Time, supervisor *model.ExecIdentity) *taskClient {
+	t.Helper()
+
 	ctx := context.Background()
-	server := mustServer(t)(newServer("test", time.Now(), "SESS", g, nil, withClock(now, taskTestZone)))
+	server := mustServer(t)(newServer("test", time.Now(), "SESS", g, supervisor, withClock(now, taskTestZone)))
 
 	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
 	ss, err := server.Connect(ctx, serverTransport, nil)

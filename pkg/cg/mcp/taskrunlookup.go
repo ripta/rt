@@ -141,7 +141,8 @@ func (l *taskRunLookup) keep(taskID string, w *taskWire) {
 	l.finalIDs = append(l.finalIDs, taskID)
 }
 
-// wireFor builds the task a run record stands for, and whether the answer is final.
+// wireFor builds the task a run or pool record stands for, and whether the answer is final. A pool
+// answers by the same rules, with a pool's result shape.
 //
 //   - A run that failed to start answers with the start-error result.
 //   - A call that did not wait answers at once with the run id and that it started, as the
@@ -162,11 +163,15 @@ func (l *taskRunLookup) wireFor(taskID string, run *model.TaskRun) (*taskWire, b
 		PollIntervalMs: approvalTaskPollMs,
 	}
 
+	if run.Pool != nil || info.TaskTool == toolRunMany {
+		return l.poolWireFor(w, run, info)
+	}
+
 	capture := &model.CaptureRun{ID: run.ID, Dir: run.Dir}
 
-	excerpt := info.ExcerptBytes
-	if excerpt <= 0 {
-		excerpt = defaultExcerptBytes
+	excerpt := defaultExcerptBytes
+	if info.ExcerptBytes != nil && *info.ExcerptBytes > 0 {
+		excerpt = *info.ExcerptBytes
 	}
 
 	switch {
@@ -221,6 +226,81 @@ func (l *taskRunLookup) wireFor(taskID string, run *model.TaskRun) (*taskWire, b
 
 	w.Status = taskFailed
 	w.StatusMessage = "The run " + run.ID + " ended with no exit status. Read it with cg_meta."
+	w.Error = &taskError{Code: jsonrpc.CodeInternalError, Message: w.StatusMessage}
+	w.LastUpdatedAt = l.now().UTC().Format(time.RFC3339Nano)
+
+	return w, true
+}
+
+// poolWireFor is wireFor for a pool. The manifest carries the task fields, and a pool that failed to
+// start carries them in its debug record. A pool's excerpt cap treats an absent value as the default
+// and an explicit zero as no excerpts, so the record keeps the two apart.
+//
+// A pool that died with no final manifest fails, as a run with no exit status does.
+func (l *taskRunLookup) poolWireFor(w *taskWire, run *model.TaskRun, info *model.RunInfo) (*taskWire, bool) {
+	excerpt := poolExcerptBytes(info.ExcerptBytes)
+
+	switch {
+	case run.State == model.RunStateFailed:
+		w.Status = taskCompleted
+		w.Result = toolResultOf(runManyOutput{ID: run.ID, StartError: run.Debug.StartError}, nil)
+
+		return w, true
+
+	case info.WaitTimeoutMs == 0:
+		w.Status = taskCompleted
+		w.Result = toolResultOf(runManyOutput{ID: run.ID, Started: true}, nil)
+
+		return w, true
+
+	case run.State == model.RunStateFinished:
+		summary, err := buildPoolSummary(run.Dir, excerpt)
+		if err != nil {
+			return nil, false
+		}
+
+		w.Status = taskCompleted
+		if run.Pool.FinishedAt != nil {
+			w.LastUpdatedAt = run.Pool.FinishedAt.UTC().Format(time.RFC3339Nano)
+		}
+
+		w.Result = toolResultOf(runManyOutput{ID: run.ID, WaitTimeoutMsUsed: info.WaitTimeoutMs, poolSummary: summary}, nil)
+
+		return w, true
+
+	case run.State == model.RunStateRunning:
+		now := l.now()
+		until := now
+
+		if info.WaitUntil != nil {
+			until = *info.WaitUntil
+		}
+
+		if now.Before(until) {
+			w.Status = taskWorking
+			w.StatusMessage = "Approved. The pool is running as " + run.ID + "."
+			w.LastUpdatedAt = now.UTC().Format(time.RFC3339Nano)
+
+			return w, false
+		}
+
+		summary, err := buildPoolSummary(run.Dir, excerpt)
+		if err != nil {
+			return nil, false
+		}
+
+		out := runManyOutput{ID: run.ID, TimedOut: true, WaitTimeoutMsUsed: info.WaitTimeoutMs, poolSummary: summary}
+		out.timedOutFields = timedOutFieldsAt(until, run.Pool.StartedAt, run.Pool.StartedAt, expectedPoolManifest(run.Pool))
+
+		w.Status = taskCompleted
+		w.LastUpdatedAt = until.UTC().Format(time.RFC3339Nano)
+		w.Result = toolResultOf(out, nil)
+
+		return w, true
+	}
+
+	w.Status = taskFailed
+	w.StatusMessage = "The pool " + run.ID + " ended with no final status. Read it with cg_meta."
 	w.Error = &taskError{Code: jsonrpc.CodeInternalError, Message: w.StatusMessage}
 	w.LastUpdatedAt = l.now().UTC().Format(time.RFC3339Nano)
 

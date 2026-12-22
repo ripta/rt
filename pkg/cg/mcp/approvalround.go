@@ -684,8 +684,12 @@ func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []fail
 // The divergence answer is resolved now and carried, because a form asked again can switch to a
 // project remember and the later round has no divergence form.
 func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string, failed, skipped []failedEdit, rules []rememberRule, notes []string, approved []int, offered bool) approvalRound {
+	// A skipped form was accepted. Only its remember failed, so its commands stay approved.
+	approved = slices.Clone(approved)
+
 	for _, f := range skipped {
 		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
+		approved = append(approved, f.Asking...)
 	}
 
 	carry := &carriedRound{
@@ -1046,13 +1050,21 @@ const deadlineClock = "15:04 MST"
 // than one. It never advises calling the tool again, since the person is away and a second call would
 // only stack another prompt for them.
 //
+// A later round says the earlier rounds were answered, and that only the prompts asked again were
+// not. The text is the same for a pool and a single command apart from what did not run.
+//
 // The warning is the remember diagnostic for the forms that were answered.
-func unansweredError(tool string, deadline time.Time, answered, unanswered [][]string, pool bool, warning string) error {
+func unansweredError(tool string, deadline time.Time, answered, unanswered [][]string, pool, later bool, warning string) error {
 	var b strings.Builder
 
-	if pool {
+	switch {
+	case pool && later:
+		fmt.Fprintf(&b, "%s refused: the first round of approval prompts was answered, but the prompts asked again after a remember failed were not answered by %s, so no command ran", tool, deadline.Format(deadlineClock))
+	case later:
+		fmt.Fprintf(&b, "%s refused: the approval prompt was answered, but the prompt asked again after its remember failed was not answered by %s, so the command did not run", tool, deadline.Format(deadlineClock))
+	case pool:
 		fmt.Fprintf(&b, "%s refused: not every approval prompt was answered by %s, so no command ran", tool, deadline.Format(deadlineClock))
-	} else {
+	default:
 		fmt.Fprintf(&b, "%s refused: the approval prompt was not answered by %s, so the command did not run", tool, deadline.Format(deadlineClock))
 	}
 

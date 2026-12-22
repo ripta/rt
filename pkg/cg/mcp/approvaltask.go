@@ -307,14 +307,14 @@ func freshKey(round int, id string) string {
 
 func (k *approvalTask) Expire(at time.Time, v taskView) taskOutcome {
 	if k.entry == nil {
-		return refusalOutcome(k.call, refuse(reasonUnanswered, k.call, unansweredError(k.call.Tool, at.In(k.loc), nil, nil, len(k.call.Argvs) > 1, "")))
+		return refusalOutcome(k.call, refuse(reasonUnanswered, k.call, unansweredError(k.call.Tool, at.In(k.loc), nil, nil, len(k.call.Argvs) > 1, k.round > 1, "")))
 	}
 
 	call := k.callFor(v)
 	settled := k.gate.settleUnanswered(call, k.entry)
 	k.entry = nil
 
-	err := unansweredError(call.Tool, at.In(k.loc), settled.Answered, settled.Unanswered, len(call.Argvs) > 1, settled.Warning)
+	err := unansweredError(call.Tool, at.In(k.loc), settled.Answered, settled.Unanswered, len(call.Argvs) > 1, k.round > 1, settled.Warning)
 
 	return taskOutcome{Status: taskCompleted, Result: toolResultOf(nil, refuse(reasonUnanswered, call, err, settled.UnansweredIdx...)), NothingRan: true}
 }
@@ -350,15 +350,24 @@ func (k *approvalTask) Cancel(v taskView) (taskOutcome, bool) {
 }
 
 func (k *approvalTask) StatusMessage(status string, _ taskView) string {
+	what := "command"
+	if k.call.Tool == toolRunMany {
+		what = "pool"
+	}
+
 	if status == taskWorking {
 		k.mu.Lock()
 		defer k.mu.Unlock()
 
 		if k.runID != "" {
-			return "Approved. The command is running as " + k.runID + "."
+			return "Approved. The " + what + " is running as " + k.runID + "."
 		}
 
-		return "Approved. The command is starting."
+		return "Approved. The " + what + " is starting."
+	}
+
+	if what == "pool" {
+		return "Waiting for the user to approve. No command in the pool has run yet."
 	}
 
 	return "Waiting for the user to approve. The command has not run yet."

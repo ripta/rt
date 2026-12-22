@@ -62,6 +62,10 @@ type PoolSpec struct {
 	Env         map[string]string `json:"env,omitempty"`
 	SessionID   string            `json:"session_id,omitempty"`
 
+	// TaskInfo is set when an MCP task starts the pool. It lands on the manifest and on the failed
+	// start's debug record, and never on a member run, so one task id names one record.
+	TaskInfo
+
 	// Supervisor is the identity the server recorded at start. The pool supervisor verifies it
 	// before every member and repeat spawn. When nil, see SuperviseOptions.Supervisor.
 	Supervisor *ExecIdentity `json:"supervisor,omitempty"`
@@ -217,6 +221,7 @@ func newPoolManifest(id string, spec *PoolSpec) *PoolManifest {
 		Cwd:         effectiveCwd(spec.Cwd),
 		SessionID:   spec.SessionID,
 		StartedAt:   time.Now().UTC(),
+		TaskInfo:    spec.TaskInfo,
 		Runs:        make([]PoolRunRecord, 0, len(spec.Commands)*spec.Repeat),
 	}
 	for i, c := range spec.Commands {
