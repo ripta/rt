@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	jsonschema "github.com/google/jsonschema-go/jsonschema"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	"github.com/pmezard/go-difflib/difflib"
 	"gopkg.in/yaml.v3"
 
@@ -575,4 +577,43 @@ func yamlDoubleQuote(s string) string {
 	b.WriteByte('"')
 
 	return b.String()
+}
+
+// taskNoticeLimit is how many characters of a form's header line Claude Code shows at 80 columns,
+// measured in v2.1.354: the line is cut after 73 characters and an ellipsis marks the cut. The notice
+// must fit in it, with the longest zone name the clock format prints, so the expiry time and its zone
+// are never the part that is cut.
+const taskNoticeLimit = 73
+
+// taskNotice is the sentence that leads a task-backed form's header. It says Claude kept working
+// since the request, and that the task expires 5 minutes after the last answer, and no earlier than
+// notBefore.
+//
+// It is short on purpose. The client shows one header line, cut at the dialog's width, and the
+// commands sit on the lines below it.
+func taskNotice(notBefore time.Time) string {
+	return "Claude kept working. Expires 5m after last answer, not before " + notBefore.Format(deadlineClock)
+}
+
+// withTaskNotice returns the forms with the notice leading each message. The forms are copied, so the
+// round the gate keeps still holds the text of a form that has no deadline.
+func withTaskNotice(forms mcpsdk.InputRequestMap, notice string) map[string]*mcpsdk.ElicitParams {
+	out := make(map[string]*mcpsdk.ElicitParams, len(forms))
+
+	for id, req := range forms {
+		form, ok := req.(*mcpsdk.ElicitParams)
+		if !ok {
+			continue
+		}
+
+		c := *form
+		c.Message = notice + ". " + form.Message
+
+		if c.Mode == "" {
+			c.Mode = "form"
+		}
+		out[id] = &c
+	}
+
+	return out
 }

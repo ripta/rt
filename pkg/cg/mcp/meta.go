@@ -32,6 +32,8 @@ type metaFields struct {
 	StdoutLines *int64       `json:"stdout_lines,omitempty"`
 	StderrLines *int64       `json:"stderr_lines,omitempty"`
 	Usage       *model.Usage `json:"usage,omitempty"`
+
+	model.TaskInfo
 }
 
 // metaOutput is the result shape for `cg_meta`. State is always populated.
@@ -125,6 +127,7 @@ func metaFieldsFrom(m *model.Meta) metaFields {
 		StdoutLines: &stdoutLines,
 		StderrLines: &stderrLines,
 		Usage:       m.Usage,
+		TaskInfo:    m.TaskInfo,
 	}
 	if m.Signal != nil {
 		sig := *m.Signal
@@ -141,5 +144,6 @@ func metaFieldsFromStart(si *model.StartInfo) metaFields {
 		Cwd:       si.Cwd,
 		SessionID: si.SessionID,
 		StartedAt: &started,
+		TaskInfo:  si.TaskInfo,
 	}
 }

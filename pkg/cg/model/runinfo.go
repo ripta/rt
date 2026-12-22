@@ -34,6 +34,22 @@ type RunInfo struct {
 	Pool      string    `json:"pool,omitempty"`
 	SessionID string    `json:"session_id,omitempty"`
 	StartedAt time.Time `json:"started_at"`
+
+	TaskInfo
+}
+
+// TaskInfo is what a run started inside an MCP task records, so a restarted server can answer a
+// poll for the task from the run alone. Every field is empty for a run that no task started.
+//
+// WaitUntil is the instant the starting call's wait ends. WaitTimeoutMs is the wait that call
+// applied, and zero means the call did not wait. ExcerptBytes and ExcerptFrom are the excerpt
+// arguments the call carried, so the rebuilt result reads the same windows.
+type TaskInfo struct {
+	TaskID        string     `json:"task_id,omitempty"`
+	WaitUntil     *time.Time `json:"wait_until,omitempty"`
+	WaitTimeoutMs int        `json:"wait_timeout_ms,omitempty"`
+	ExcerptBytes  int        `json:"excerpt_bytes,omitempty"`
+	ExcerptFrom   string     `json:"excerpt_from,omitempty"`
 }
 
 // effectiveCwd records the run's working directory. An empty cwd means the

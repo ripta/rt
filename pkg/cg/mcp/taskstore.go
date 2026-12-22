@@ -436,7 +436,12 @@ func (r *taskRecord) Finish(out taskOutcome) bool {
 		return false
 	}
 
-	return r.finish(out, now)
+	ended := r.finish(out, now)
+	if ended {
+		r.store.emit(taskObservation{At: now, Method: "finish", TaskID: r.id, Status: r.status, Detail: out.Message})
+	}
+
+	return ended
 }
 
 // answer records an update's responses and applies the kind's step. It returns a note per key for

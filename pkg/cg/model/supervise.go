@@ -37,6 +37,9 @@ type SuperviseSpec struct {
 	Pool      string            `json:"pool,omitempty"`
 	SessionID string            `json:"session_id,omitempty"`
 
+	// TaskInfo is set when an MCP task started the run, and every record of the run carries it.
+	TaskInfo
+
 	// Sandbox is set on a sandboxed run. Argv, Resolved, and Canonical then hold the encoded
 	// sandbox-exec launch, which every supervisor honors. A supervisor that knows this field records
 	// the typed command and the sandbox name, and checks the command before each spawn.
@@ -213,7 +216,7 @@ func superviseRun(dir string, in io.Reader, out io.Writer) error {
 		if cgc != nil {
 			cgc.close()
 		}
-		info := RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC()}
+		info := RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC(), TaskInfo: spec.TaskInfo}
 		_ = WriteStartDebug(dir, buildStartDebug(info, spec.Env, resolved, err))
 		err = fmt.Errorf("starting child: %w", err)
 		writeAck(out, SuperviseAck{StartError: err.Error()})
@@ -221,7 +224,7 @@ func superviseRun(dir string, in io.Reader, out io.Writer) error {
 	}
 
 	_ = WritePidFile(dir, child.Process.Pid)
-	_ = WriteStartInfo(dir, &StartInfo{RunInfo: RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC()}})
+	_ = WriteStartInfo(dir, &StartInfo{RunInfo: RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC(), TaskInfo: spec.TaskInfo}})
 
 	writeAck(out, SuperviseAck{Started: true, Pid: child.Process.Pid})
 
@@ -239,7 +242,7 @@ func superviseRun(dir string, in io.Reader, out io.Writer) error {
 	}
 
 	meta := &Meta{
-		RunInfo:     RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC()},
+		RunInfo:     RunInfo{ID: id, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: spec.Pool, SessionID: spec.SessionID, StartedAt: start.UTC(), TaskInfo: spec.TaskInfo},
 		FinishedAt:  start.Add(elapsed).UTC(),
 		DurationMs:  elapsed.Milliseconds(),
 		ExitCode:    ExitCodeFromError(waitErr),

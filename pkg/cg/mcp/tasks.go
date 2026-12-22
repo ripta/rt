@@ -105,6 +105,9 @@ func newTaskLayer(now func() time.Time) *taskLayer {
 	return &taskLayer{store: newTaskStore(now)}
 }
 
+// now is the layer's clock, which every task and every deadline reads.
+func (l *taskLayer) now() time.Time { return l.store.now() }
+
 // setObserver sets the observer of the layer and of its store.
 func (l *taskLayer) setObserver(o taskObserver) {
 	l.observe = o

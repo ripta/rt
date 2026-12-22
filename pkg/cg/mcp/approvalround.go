@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -94,10 +95,17 @@ func planForms(rs *approve.Ruleset, needs []int, targets map[int]promptTarget) [
 	return forms
 }
 
-// request ends a first call that needs approval. It builds one approval form per suggested rule
-// among the commands that need a prompt, plus one trailing form when the project rules file has
-// changed on disk since it was loaded, and stores what the user was shown under a fresh nonce.
-// Nothing runs and nothing is written until the client retries with the answers.
+// approvalRound is one round of approval forms, with what the user was shown. It is not stored until
+// the caller says where it lives: the pending store, which hands the client a nonce, or a task.
+type approvalRound struct {
+	Entry pendingEntry
+	Forms mcpsdk.InputRequestMap
+}
+
+// buildRound builds the first round of a call that needs approval. It makes one approval form per
+// suggested rule among the commands that need a prompt, plus one trailing form when the project rules
+// file has changed on disk since it was loaded. Nothing runs and nothing is written until the answers
+// arrive.
 //
 // A command whose sandbox cannot nest under cg's outer sandbox, and says already_sandboxed: ask,
 // gets a sandbox form after the rule forms. It has no rule and no remember. A round with only such
@@ -105,7 +113,7 @@ func planForms(rs *approve.Ruleset, needs []int, targets map[int]promptTarget) [
 //
 // A project file that cannot be read is treated as unchanged. The retry reads it again, and a
 // remember that cannot read it either is skipped with a warning.
-func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan) (gateOutcome, error) {
+func (g *gate) buildRound(call approvalCall, needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan) approvalRound {
 	commands := make([]pendingCommand, len(call.Argvs))
 	for i := range call.Argvs {
 		commands[i].Resolution = call.Resolutions[i]
@@ -177,7 +185,7 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		}
 	}
 
-	nonce, err := g.pending().add(pendingEntry{
+	entry := pendingEntry{
 		Tool:               call.Tool,
 		Argvs:              call.Argvs,
 		Cwd:                call.Cwd,
@@ -189,12 +197,20 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 		Unreadable:         unreadable,
 		SessionEpoch:       view.Epoch,
 		SessionOffered:     view.Session != "",
-	})
+	}
+
+	return approvalRound{Entry: entry, Forms: forms}
+}
+
+// stash stores a round under a fresh nonce and returns it as the input-required result a client
+// answers with a retry.
+func (g *gate) stash(call approvalCall, round approvalRound) (gateOutcome, error) {
+	nonce, err := g.pending().add(round.Entry)
 	if err != nil {
 		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))
 	}
 
-	return gateOutcome{Pending: &mcpsdk.CallToolResult{InputRequests: forms, RequestState: nonce}}, nil
+	return gateOutcome{Pending: &mcpsdk.CallToolResult{InputRequests: round.Forms, RequestState: nonce}}, nil
 }
 
 // answer applies the client's answers to a retry. needs holds the commands the live ruleset
@@ -219,63 +235,108 @@ func (g *gate) request(call approvalCall, needs, asks []int, verdicts []approve.
 // A form whose commands are all allowed now gates nothing. Its answer is read only for the
 // remember, and a problem with it becomes a warning instead of a refusal.
 func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan) (gateOutcome, error) {
+	if err := g.staleChecks(call, entry, needs, asks, verdicts, plans); err != nil {
+		return gateOutcome{}, err
+	}
+
+	ans, formIDs := g.readForms(call, entry, needs, asks, false)
+
+	return g.conclude(call, entry, formIDs, ans)
+}
+
+// staleChecks refuses a round that no longer describes the call, before any answer is read. A command
+// that now needs a prompt must have been prompted, still resolve to the executable the form showed,
+// and still be prompted about the same part of the command. A later round also needs every approval
+// the earlier rounds carried.
+func (g *gate) staleChecks(call approvalCall, entry *pendingEntry, needs, asks []int, verdicts []approve.Verdict, plans []sandboxPlan) error {
 	resolve := approve.CommandResolver(call.Cwd)
 
-	needed := make([]bool, len(call.Argvs))
 	for _, i := range needs {
-		needed[i] = true
-
 		cmd := entry.Commands[i]
 		if !cmd.Prompted {
-			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and this command was not part of the approval that was requested; %s", call.Tool, pendingAdvice)}, i)
+			return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and this command was not part of the approval that was requested; %s", call.Tool, pendingAdvice)}, i)
 		}
 		if resolutionChanged(cmd.Resolution, call.Resolutions[i]) {
-			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command now resolves to a different executable than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
+			return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command now resolves to a different executable than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
 		}
 		if promptTargetOf(call, i, verdicts[i]).Offset != cmd.PromptOffset {
-			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and the prompt is now about a different part of this command than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
+			return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the rules changed and the prompt is now about a different part of this command than the one that was shown; %s", call.Tool, pendingAdvice)}, i)
 		}
 
 		for _, layer := range cmd.Chain {
 			inner := call.Argvs[i][layer.Offset:]
 			if resolutionChanged(layer.Resolution, resolve(inner)) {
-				return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the inner command `%s` now resolves to a different executable than the one that was shown; %s", call.Tool, visibleArgs(inner), pendingAdvice)}, i)
+				return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the inner command `%s` now resolves to a different executable than the one that was shown; %s", call.Tool, visibleArgs(inner), pendingAdvice)}, i)
 			}
 		}
 	}
 
 	for _, i := range asks {
 		if refusal := staleNested(call, entry, i, plans[i], resolve); refusal != nil {
-			return gateOutcome{}, refuse(reasonStale, call, refusal, i)
+			return refuse(reasonStale, call, refusal, i)
 		}
 	}
 
-	var declined, dismissed []int
-	var rules []rememberRule
-	var notes []string
-	var failed []failedEdit
-	var approved []int
-	var answerErr error
-	var unanswered []int
+	if entry.Carry == nil {
+		return nil
+	}
+
+	for _, i := range asks {
+		if !slices.Contains(entry.Carry.Approved, i) {
+			return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without its sandbox was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
+		}
+	}
+
+	for _, i := range needs {
+		if _, again := entry.Carry.Failed[entry.Commands[i].Form]; again || slices.Contains(entry.Carry.Approved, i) {
+			continue
+		}
+
+		return refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command `%s` was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
+	}
+
+	return nil
+}
+
+// roundAnswers is what one round's answers say. Declined and dismissed hold commands whose prompt was
+// refused or closed. Unanswered holds commands whose prompt has no answer, and answerErr is the first
+// problem with an answer that was expected.
+type roundAnswers struct {
+	declined       []int
+	dismissed      []int
+	nestedDeclined []declinedAsk
+	unanswered     []int
+	answerErr      error
+
+	rules          []rememberRule
+	notes          []string
+	failed         []failedEdit
+	approved       []int
+	approvedNested []int
+}
+
+// refusing reports whether an answer refuses the call.
+func (a roundAnswers) refusing() bool {
+	return a.answerErr != nil || len(a.declined) > 0 || len(a.dismissed) > 0 || len(a.nestedDeclined) > 0
+}
+
+// readForms reads each form once, through the ids the pending entry recorded. It writes nothing.
+//
+// With partial set, a form with no answer only lists its commands as unanswered. That is how a task
+// reads a round some of whose keys are still outstanding. Without it, a missing answer is an error,
+// since a retry carries every answer it will ever carry.
+func (g *gate) readForms(call approvalCall, entry *pendingEntry, needs, asks []int, partial bool) (roundAnswers, []string) {
+	var ans roundAnswers
+
+	needed := make([]bool, len(call.Argvs))
+	for _, i := range needs {
+		needed[i] = true
+	}
 
 	if entry.Carry != nil {
-		rules = entry.Carry.Rules
-		notes = entry.Carry.Notes
-		approved = slices.Clone(entry.Carry.Approved)
-
-		for _, i := range asks {
-			if !slices.Contains(approved, i) {
-				return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: running `%s` without its sandbox was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
-			}
-		}
-
-		for _, i := range needs {
-			if _, again := entry.Carry.Failed[entry.Commands[i].Form]; again || slices.Contains(approved, i) {
-				continue
-			}
-
-			return gateOutcome{}, refuse(reasonStale, call, &pendingRefusal{msg: fmt.Sprintf("%s refused: the command `%s` was not approved in the earlier round and the rules changed since; %s", call.Tool, visibleArgs(call.Argvs[i]), pendingAdvice)}, i)
-		}
+		ans.rules = entry.Carry.Rules
+		ans.notes = entry.Carry.Notes
+		ans.approved = slices.Clone(entry.Carry.Approved)
 	}
 
 	formIDs, members := entryForms(entry)
@@ -298,7 +359,7 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 			scope, warning := rememberAnswer(res.Content, entry.SessionOffered)
 			if warning != "" {
-				notes = append(notes, warning)
+				ans.notes = append(ans.notes, warning)
 			}
 			if scope == scopeNo {
 				continue
@@ -306,19 +367,19 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 
 			kind, tokens, failure := g.readRemember(res.Content, scope, suggestion.Tokens, targets)
 			if failure != nil {
-				notes = append(notes, skippedEdit(g.editNote(failure, targets)))
+				ans.notes = append(ans.notes, skippedEdit(g.editNote(failure, targets)))
 				continue
 			}
 
-			rules = addRememberRule(rules, scope, kind, tokens, false)
+			ans.rules = addRememberRule(ans.rules, scope, kind, tokens, false)
 			continue
 		}
 
 		if err != nil {
-			if answerErr == nil {
-				answerErr = err
+			if ans.answerErr == nil && !partial {
+				ans.answerErr = err
 			}
-			unanswered = append(unanswered, asking...)
+			ans.unanswered = append(ans.unanswered, asking...)
 			continue
 		}
 
@@ -328,97 +389,112 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		// "always accept / always decline" enum to work around that: the prompt already carries
 		// Accept and Decline buttons, and duplicating that choice inside the form is clunky.
 		if res.Action == actionCancel {
-			dismissed = append(dismissed, asking...)
+			ans.dismissed = append(ans.dismissed, asking...)
 			continue
 		}
 		if res.Action != actionAccept {
-			declined = append(declined, asking...)
+			ans.declined = append(ans.declined, asking...)
 			continue
 		}
 
 		scope, warning := rememberAnswer(res.Content, entry.SessionOffered)
 		if warning != "" {
-			notes = append(notes, warning)
+			ans.notes = append(ans.notes, warning)
 		}
 		if scope == scopeNo {
-			approved = append(approved, asking...)
+			ans.approved = append(ans.approved, asking...)
 			continue
 		}
 
 		kind, tokens, failure := g.readRemember(res.Content, scope, suggestion.Tokens, targets)
 		if failure != nil {
-			failed = append(failed, failedEdit{ID: id, Asking: asking, Targets: targets, Scope: scope, Failure: failure})
+			ans.failed = append(ans.failed, failedEdit{ID: id, Asking: asking, Targets: targets, Scope: scope, Failure: failure})
 			continue
 		}
 
-		approved = append(approved, asking...)
-		rules = addRememberRule(rules, scope, kind, tokens, true)
+		ans.approved = append(ans.approved, asking...)
+		ans.rules = addRememberRule(ans.rules, scope, kind, tokens, true)
 	}
 
-	approvedNested, nestedDeclined, nestedUnanswered, nestedErr := readNested(call, entry, asks, plans)
-	if answerErr == nil {
-		answerErr = nestedErr
+	approvedNested, nestedDeclined, nestedUnanswered, nestedErr := readNested(call, entry, asks, partial)
+	if ans.answerErr == nil {
+		ans.answerErr = nestedErr
 	}
 
-	unanswered = append(unanswered, nestedUnanswered...)
+	ans.unanswered = append(ans.unanswered, nestedUnanswered...)
+	ans.approved = append(ans.approved, approvedNested...)
+	ans.approvedNested = approvedNested
+	ans.nestedDeclined = nestedDeclined
 
-	approved = append(approved, approvedNested...)
+	return ans, formIDs
+}
 
-	refusing := answerErr != nil || len(declined) > 0 || len(dismissed) > 0 || len(nestedDeclined) > 0
-
+// conclude turns what the forms said into an outcome. It asks a second round when remember edits
+// failed and the client takes one, writes the remembers, and refuses for a decline or a bad answer.
+// The refusals still carry the remember warning, and the commands still unanswered when a task ended
+// the round at a decline.
+func (g *gate) conclude(call approvalCall, entry *pendingEntry, formIDs []string, ans roundAnswers) (gateOutcome, error) {
 	var again, skipped []failedEdit
 	var offered bool
-	if len(failed) > 0 && !refusing && call.MultiRound {
-		again, skipped, offered = g.splitFailed(call, entry, failed)
+	if len(ans.failed) > 0 && !ans.refusing() && call.MultiRound {
+		again, skipped, offered = g.splitFailed(call, entry, ans.failed)
 	} else {
-		skipped = failed
+		skipped = ans.failed
 	}
 
 	if len(again) > 0 {
-		return g.askAgain(call, entry, formIDs, again, skipped, rules, notes, approved, offered)
+		round := g.askAgain(call, entry, formIDs, again, skipped, ans.rules, ans.notes, ans.approved, offered)
+
+		return gateOutcome{Again: &round}, nil
 	}
 
+	notes := ans.notes
 	for _, f := range skipped {
 		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
 	}
 
 	// The refusals below still carry the remember warning. The rules from the accepted forms were
 	// already written or skipped, and the user would otherwise never learn which.
-	notes = append(notes, g.commitRemembered(call, entry, rules)...)
+	notes = append(notes, g.commitRemembered(call, entry, ans.rules)...)
 
 	warning := strings.Join(notes, "; ")
-	if answerErr != nil {
+	if ans.answerErr != nil {
 		if warning != "" {
-			return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w\n%s", call.Tool, answerErr, warning), unanswered...)
+			return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w\n%s", call.Tool, ans.answerErr, warning), ans.unanswered...)
 		}
 
-		return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, answerErr), unanswered...)
+		return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, ans.answerErr), ans.unanswered...)
 	}
-	if len(declined) > 0 || len(dismissed) > 0 || len(nestedDeclined) > 0 {
+	if ans.refusing() {
 		var refusals []string
 
 		pool := len(call.Argvs) > 1
-		if len(declined) > 0 {
-			refusals = append(refusals, declinedError(call.Tool, sortedArgvs(call, declined), pool, warning).Error())
-			warning = ""
+		left := sortedArgvs(call, ans.unanswered)
+
+		if len(ans.declined) > 0 {
+			refusals = append(refusals, declinedError(call.Tool, sortedArgvs(call, ans.declined), pool, left, warning).Error())
+			warning, left = "", nil
 		}
-		if len(dismissed) > 0 {
-			refusals = append(refusals, dismissedError(call.Tool, sortedArgvs(call, dismissed), pool, warning).Error())
-			warning = ""
+		if len(ans.dismissed) > 0 {
+			refusals = append(refusals, dismissedError(call.Tool, sortedArgvs(call, ans.dismissed), pool, left, warning).Error())
+			warning, left = "", nil
 		}
 
 		var nestedIdx []int
-		if len(nestedDeclined) > 0 {
-			slices.SortFunc(nestedDeclined, func(a, b declinedAsk) int { return a.Index - b.Index })
+		if len(ans.nestedDeclined) > 0 {
+			slices.SortFunc(ans.nestedDeclined, func(a, b declinedAsk) int { return a.Index - b.Index })
 
-			nestedErr := nestedDeclinedError(call.Tool, nestedDeclined, len(call.Argvs) > 1).Error()
+			nestedErr := nestedDeclinedError(call.Tool, ans.nestedDeclined, len(call.Argvs) > 1).Error()
+			if len(left) > 0 {
+				nestedErr += "\n" + leftUnansweredText(left)
+			}
 			if warning != "" {
 				nestedErr += "\n" + warning
 			}
 
 			refusals = append(refusals, nestedErr)
 
-			for _, d := range nestedDeclined {
+			for _, d := range ans.nestedDeclined {
 				nestedIdx = append(nestedIdx, d.Index)
 			}
 		}
@@ -426,14 +502,121 @@ func (g *gate) answer(call approvalCall, entry *pendingEntry, needs, asks []int,
 		// A dismissed prompt keeps the declined code: the trailer's contract defines declined as
 		// declined or cancelled, so only the text tells the two apart.
 		err := errors.New(strings.Join(refusals, "\n"))
-		if plain := append(slices.Clone(declined), dismissed...); len(plain) > 0 {
+		if plain := append(slices.Clone(ans.declined), ans.dismissed...); len(plain) > 0 {
 			return gateOutcome{}, refuse(reasonDeclined, call, err, plain...)
 		}
 
 		return gateOutcome{}, refuse(reasonSandboxDeclined, call, err, nestedIdx...)
 	}
 
-	return gateOutcome{Warning: warning, NestedApproved: approvedNested}, nil
+	return gateOutcome{Warning: warning, NestedApproved: ans.approvedNested}, nil
+}
+
+// refuseOnDecline reads a round some of whose answers are still outstanding. When a form that gates a
+// command was declined or dismissed, it returns the refusal, after the remembers the accepted
+// forms asked for are written. A decline never waits for the other forms. The refusal names the
+// commands that were not answered. Otherwise it returns nil and nothing is written.
+//
+// The rules and the commands are judged as they stand now, so a round that no longer describes the
+// call refuses as stale, as a retry's would.
+func (g *gate) refuseOnDecline(call approvalCall, entry *pendingEntry) error {
+	d := g.decide(g.livePolicy(), call)
+	if d.Kind == decisionRefuse || d.Kind == decisionFailClosed {
+		return d.Err
+	}
+
+	if err := g.staleChecks(call, entry, d.Needs, d.Asks, d.Verdicts, d.Plans); err != nil {
+		return err
+	}
+
+	ans, formIDs := g.readForms(call, entry, d.Needs, d.Asks, true)
+	if !ans.refusing() {
+		return nil
+	}
+
+	call.MultiRound = false
+
+	_, err := g.conclude(call, entry, formIDs, ans)
+
+	return err
+}
+
+// settledRound is what a round holds when its deadline passes or the client cancels it. Answered and
+// Unanswered name the commands, in command order. UnansweredIdx holds the indexes of the commands that
+// were not answered, or of every command when none is left unanswered. Warning is the remember
+// diagnostic.
+type settledRound struct {
+	Answered      [][]string
+	Unanswered    [][]string
+	UnansweredIdx []int
+	Warning       string
+}
+
+// settleUnanswered ends a round nobody finished answering. The remembers the user already accepted are
+// written, as a decline writes them. A remember that cannot be written says so in the warning.
+//
+// A round that no longer describes the call, because the rules changed or an executable resolves
+// elsewhere, writes nothing and says so. The caller still ends the task as unanswered. A stale code
+// would invite the retry that an expired approval must not.
+func (g *gate) settleUnanswered(call approvalCall, entry *pendingEntry) settledRound {
+	needs, asks := promptedCommands(entry)
+	stale := false
+
+	d := g.decide(g.livePolicy(), call)
+	switch d.Kind {
+	case decisionRefuse, decisionFailClosed:
+		stale = true
+	default:
+		needs, asks = d.Needs, d.Asks
+		stale = g.staleChecks(call, entry, d.Needs, d.Asks, d.Verdicts, d.Plans) != nil
+		if stale {
+			needs, asks = promptedCommands(entry)
+		}
+	}
+
+	ans, _ := g.readForms(call, entry, needs, asks, true)
+
+	notes := slices.Clone(ans.notes)
+	for _, f := range ans.failed {
+		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
+	}
+
+	if stale {
+		if len(ans.rules) > 0 {
+			notes = append(notes, "skipping remember: the rules changed since the approval was requested, so the accepted rules were not saved")
+		}
+	} else {
+		notes = append(notes, g.commitRemembered(call, entry, ans.rules)...)
+	}
+
+	unanswered := uniqueSorted(ans.unanswered)
+	idx := unanswered
+
+	if len(idx) == 0 {
+		idx = nil
+	}
+
+	return settledRound{
+		Answered:      sortedArgvs(call, uniqueSorted(ans.approved)),
+		Unanswered:    sortedArgvs(call, unanswered),
+		UnansweredIdx: idx,
+		Warning:       strings.Join(notes, "; "),
+	}
+}
+
+// promptedCommands lists the commands a round asked about, by rule form and by sandbox form. It is the
+// reading of a round when the live rules cannot say which commands still need a prompt.
+func promptedCommands(entry *pendingEntry) (needs, asks []int) {
+	for i, cmd := range entry.Commands {
+		if cmd.Prompted {
+			needs = append(needs, i)
+		}
+		if cmd.NestedForm != "" {
+			asks = append(asks, i)
+		}
+	}
+
+	return needs, asks
 }
 
 // failedEdit is a form whose remember the gate could not save as submitted.
@@ -450,6 +633,9 @@ type failedEdit struct {
 // will skip anyway wastes the user's answer. A session edit is asked again only while the session is
 // still offered, which is when a usable marker names a session and no signal bumped the epoch since
 // the first round. The rest are skipped with a warning.
+//
+// A call with a key limit asks at most that many forms again, in form order. The rest are skipped
+// with a warning.
 //
 // Both answers come from one read of the marker, so the form and the later accept agree on it.
 func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []failedEdit) (again, skipped []failedEdit, offered bool) {
@@ -473,6 +659,10 @@ func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []fail
 			ask = stillOffered
 		}
 
+		if ask && call.KeyLimit > 0 && len(again) >= call.KeyLimit {
+			ask = false
+		}
+
 		if ask {
 			again = append(again, f)
 		} else {
@@ -483,9 +673,9 @@ func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []fail
 	return again, skipped, stillOffered
 }
 
-// askAgain ends a retry whose remember edits failed with a second input-required round. It shows
-// only the failed forms, each at the position it had in the first round, and stores everything the
-// first round settled under a fresh nonce. The old nonce was spent when the entry was redeemed.
+// askAgain builds the second round for a retry whose remember edits failed. It shows only the failed
+// forms, each at the position it had in the first round, and carries everything the first round
+// settled in the new entry. The caller stores the round, since the old entry was spent.
 //
 // Nothing runs and nothing is written. The commands spawn, and every remember lands in one commit,
 // after the last round resolves. A form asked again shows the choice it failed with, and lists the
@@ -493,7 +683,7 @@ func (g *gate) splitFailed(call approvalCall, entry *pendingEntry, failed []fail
 //
 // The divergence answer is resolved now and carried, because a form asked again can switch to a
 // project remember and the later round has no divergence form.
-func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string, failed, skipped []failedEdit, rules []rememberRule, notes []string, approved []int, offered bool) (gateOutcome, error) {
+func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string, failed, skipped []failedEdit, rules []rememberRule, notes []string, approved []int, offered bool) approvalRound {
 	for _, f := range skipped {
 		notes = append(notes, skippedEdit(g.editNote(f.Failure, f.Targets)))
 	}
@@ -557,12 +747,7 @@ func (g *gate) askAgain(call approvalCall, entry *pendingEntry, formIDs []string
 	next.Carry = carry
 	next.SessionOffered = offered
 
-	nonce, err := g.pending().add(next)
-	if err != nil {
-		return gateOutcome{}, refuse(reasonInternal, call, fmt.Errorf("%s refused: %w", call.Tool, err))
-	}
-
-	return gateOutcome{Pending: &mcpsdk.CallToolResult{InputRequests: forms, RequestState: nonce}}, nil
+	return approvalRound{Entry: next, Forms: forms}
 }
 
 // skippedEdit words the warning for a failed edit that is not asked about again.
@@ -853,10 +1038,64 @@ func sortedArgvs(call approvalCall, idx []int) [][]string {
 	return argvs
 }
 
+// deadlineClock is the layout of a deadline in a refusal: the local time with its zone.
+const deadlineClock = "15:04 MST"
+
+// unansweredError refuses a task whose approval nobody answered by its deadline. It says when, says
+// nothing ran, and names the commands that were and were not answered when the call asked about more
+// than one. It never advises calling the tool again, since the person is away and a second call would
+// only stack another prompt for them.
+//
+// The warning is the remember diagnostic for the forms that were answered.
+func unansweredError(tool string, deadline time.Time, answered, unanswered [][]string, pool bool, warning string) error {
+	var b strings.Builder
+
+	if pool {
+		fmt.Fprintf(&b, "%s refused: not every approval prompt was answered by %s, so no command ran", tool, deadline.Format(deadlineClock))
+	} else {
+		fmt.Fprintf(&b, "%s refused: the approval prompt was not answered by %s, so the command did not run", tool, deadline.Format(deadlineClock))
+	}
+
+	if pool && len(answered) > 0 {
+		b.WriteString("\nAnswered:")
+		for _, argv := range answered {
+			fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
+		}
+	}
+
+	if pool && len(unanswered) > 0 {
+		b.WriteString("\nNot answered:")
+		for _, argv := range unanswered {
+			fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
+		}
+	}
+
+	if warning != "" {
+		fmt.Fprintf(&b, "\n%s", warning)
+	}
+
+	b.WriteString("\nAsk the user before calling the tool again.")
+
+	return errors.New(b.String())
+}
+
+// leftUnansweredText lists the commands whose prompts still had no answer when a task ended at a
+// decline. Nothing ran for them either, and the person can ask for them again.
+func leftUnansweredText(left [][]string) string {
+	var b strings.Builder
+	b.WriteString("These commands were not answered, so they did not run either:")
+
+	for _, argv := range left {
+		fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
+	}
+
+	return b.String()
+}
+
 // dismissedError refuses the call for every command whose prompt was dismissed without an answer,
 // listed in command order. It gives no retry advice: a prompt nobody answered may mean the user is
 // away, and an automatic retry would only raise the same prompt again.
-func dismissedError(tool string, dismissed [][]string, pool bool, warning string) error {
+func dismissedError(tool string, dismissed [][]string, pool bool, left [][]string, warning string) error {
 	var b strings.Builder
 	if len(dismissed) == 1 {
 		fmt.Fprintf(&b, "%s refused: the approval prompt was dismissed without an answer, so the command did not run", tool)
@@ -868,6 +1107,10 @@ func dismissedError(tool string, dismissed [][]string, pool bool, warning string
 		for _, argv := range dismissed {
 			fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
 		}
+	}
+
+	if len(left) > 0 {
+		fmt.Fprintf(&b, "\n%s", leftUnansweredText(left))
 	}
 
 	if warning != "" {
@@ -883,7 +1126,7 @@ func dismissedError(tool string, dismissed [][]string, pool bool, warning string
 //
 // A pool is a call with more than one distinct command. It always names what was declined, so the
 // user can tell which form refused. A lone command is the one that was asked about.
-func declinedError(tool string, declined [][]string, pool bool, warning string) error {
+func declinedError(tool string, declined [][]string, pool bool, left [][]string, warning string) error {
 	var b strings.Builder
 	if len(declined) == 1 {
 		fmt.Fprintf(&b, "%s refused: command was declined at the approval prompt", tool)
@@ -895,6 +1138,10 @@ func declinedError(tool string, declined [][]string, pool bool, warning string) 
 		for _, argv := range declined {
 			fmt.Fprintf(&b, "\n  %s", model.EscapeArgs(argv))
 		}
+	}
+
+	if len(left) > 0 {
+		fmt.Fprintf(&b, "\n%s", leftUnansweredText(left))
 	}
 
 	if warning != "" {

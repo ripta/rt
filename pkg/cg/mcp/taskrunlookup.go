@@ -1,0 +1,228 @@
+package mcp
+
+import (
+	"sync"
+	"time"
+
+	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
+
+	"github.com/ripta/rt/pkg/cg/model"
+)
+
+const (
+	// taskRescanInterval is the most often a miss rescans the capture root. Claude Code polls an
+	// unknown id every 2 seconds for 5 minutes, and a scan reads every run directory.
+	taskRescanInterval = time.Minute
+
+	// maxTaskAnswers bounds the finished answers the lookup keeps. They are kept so a terminal answer
+	// never changes on a later poll.
+	maxTaskAnswers = 256
+
+	// maxTaskRuns bounds the task-to-run entries registered by this server. Four times the store's cap
+	// keeps every live task and a long tail of dropped ones. An evicted entry costs one rescan, since
+	// the run record still names its task, so eviction never makes a live task unanswerable.
+	maxTaskRuns = 4 * maxTasks
+)
+
+// taskRunLookup answers tasks/get for a task id the store does not hold, from the run record of the run
+// that task started. A restarted server holds no task, and a live one drops a finished task for the
+// cap. A task that never reached its run has no record, so its id stays unknown.
+//
+// The answers are the result the task would have held, except that the gate's warnings are lost: a
+// restart result may lack the remember warning, the one exception to a result matching the
+// synchronous call's.
+type taskRunLookup struct {
+	now  func() time.Time
+	scan func() (map[string]string, error)
+
+	mu sync.Mutex
+
+	// runs holds the runs this server started, oldest first in runIDs. scanned holds the last scan's
+	// result and is replaced whole, so scans never accumulate.
+	runs     map[string]string
+	runIDs   []string
+	scanned  map[string]string
+	final    map[string]*taskWire
+	finalIDs []string
+	lastScan time.Time
+	scanDone bool
+}
+
+func newTaskRunLookup(now func() time.Time) *taskRunLookup {
+	return &taskRunLookup{now: now, scan: model.ScanTaskRuns, runs: map[string]string{}, final: map[string]*taskWire{}}
+}
+
+// register records the run a task started, so a poll for a task the cap dropped needs no scan.
+func (l *taskRunLookup) register(taskID, runID string) {
+	if l == nil {
+		return
+	}
+
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if _, ok := l.runs[taskID]; !ok {
+		l.runIDs = append(l.runIDs, taskID)
+	}
+
+	l.runs[taskID] = runID
+
+	for len(l.runIDs) > maxTaskRuns {
+		delete(l.runs, l.runIDs[0])
+		l.runIDs = l.runIDs[1:]
+
+		// The next miss must scan at once, so an evicted live task is found without waiting out the
+		// rescan interval.
+		l.scanDone = false
+	}
+}
+
+// answer is the layer's unknown hook. It reports false for an id with no run record.
+func (l *taskRunLookup) answer(taskID string) (*taskWire, bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	if w, ok := l.final[taskID]; ok {
+		c := *w
+
+		return &c, true
+	}
+
+	runID, ok := l.runs[taskID]
+	if !ok {
+		runID, ok = l.scanned[taskID]
+	}
+
+	if !ok {
+		now := l.now()
+		if l.scanDone && now.Sub(l.lastScan) < taskRescanInterval {
+			return nil, false
+		}
+
+		found, err := l.scan()
+		if err != nil {
+			return nil, false
+		}
+
+		l.scanned, l.scanDone, l.lastScan = found, true, now
+
+		if runID, ok = found[taskID]; !ok {
+			return nil, false
+		}
+	}
+
+	run, err := model.ReadTaskRun(runID)
+	if err != nil {
+		return nil, false
+	}
+
+	w, terminal := l.wireFor(taskID, run)
+	if w == nil {
+		return nil, false
+	}
+
+	if terminal {
+		l.keep(taskID, w)
+	}
+
+	c := *w
+
+	return &c, true
+}
+
+// keep remembers a terminal answer, dropping the oldest when the bound is reached.
+func (l *taskRunLookup) keep(taskID string, w *taskWire) {
+	for len(l.finalIDs) >= maxTaskAnswers {
+		delete(l.final, l.finalIDs[0])
+		l.finalIDs = l.finalIDs[1:]
+	}
+
+	l.final[taskID] = w
+	l.finalIDs = append(l.finalIDs, taskID)
+}
+
+// wireFor builds the task a run record stands for, and whether the answer is final.
+//
+//   - A run that failed to start answers with the start-error result.
+//   - A call that did not wait answers at once with the run id and that it started, as the
+//     synchronous call does, whatever the run is doing now.
+//   - A finished run answers with the run's result.
+//   - A run still going answers working until the stored wait ends, then with the timed-out result.
+//   - A run that died with no exit status fails. It is never a success.
+func (l *taskRunLookup) wireFor(taskID string, run *model.TaskRun) (*taskWire, bool) {
+	info := run.Info()
+	if info == nil {
+		return nil, false
+	}
+
+	w := &taskWire{
+		TaskID:         taskID,
+		CreatedAt:      info.StartedAt.UTC().Format(time.RFC3339Nano),
+		LastUpdatedAt:  info.StartedAt.UTC().Format(time.RFC3339Nano),
+		PollIntervalMs: approvalTaskPollMs,
+	}
+
+	capture := &model.CaptureRun{ID: run.ID, Dir: run.Dir}
+
+	excerpt := info.ExcerptBytes
+	if excerpt <= 0 {
+		excerpt = defaultExcerptBytes
+	}
+
+	switch {
+	case run.State == model.RunStateFailed:
+		w.Status = taskCompleted
+		w.Result = toolResultOf(runOutput{ID: run.ID, StartError: run.Debug.StartError}, nil)
+
+		return w, true
+
+	case info.WaitTimeoutMs == 0:
+		w.Status = taskCompleted
+		w.Result = toolResultOf(runOutput{ID: run.ID, Started: true}, nil)
+
+		return w, true
+
+	case run.State == model.RunStateFinished:
+		out := finishedOutput(capture, excerpt, info.ExcerptFrom)
+		out.WaitTimeoutMsUsed = info.WaitTimeoutMs
+
+		w.Status = taskCompleted
+		w.LastUpdatedAt = run.Meta.FinishedAt.UTC().Format(time.RFC3339Nano)
+		w.Result = toolResultOf(out, nil)
+
+		return w, true
+
+	case run.State == model.RunStateRunning:
+		now := l.now()
+		until := now
+
+		if info.WaitUntil != nil {
+			until = *info.WaitUntil
+		}
+
+		if now.Before(until) {
+			w.Status = taskWorking
+			w.StatusMessage = "Approved. The command is running as " + run.ID + "."
+			w.LastUpdatedAt = now.UTC().Format(time.RFC3339Nano)
+
+			return w, false
+		}
+
+		out := timedOutOutput(capture, excerpt, info.ExcerptFrom)
+		out.WaitTimeoutMsUsed = info.WaitTimeoutMs
+		out.timedOutFields = timedOutFieldsAt(until, info.StartedAt, info.StartedAt, expectedRun(info.Command, info.Cwd))
+
+		w.Status = taskCompleted
+		w.LastUpdatedAt = until.UTC().Format(time.RFC3339Nano)
+		w.Result = toolResultOf(out, nil)
+
+		return w, true
+	}
+
+	w.Status = taskFailed
+	w.StatusMessage = "The run " + run.ID + " ended with no exit status. Read it with cg_meta."
+	w.Error = &taskError{Code: jsonrpc.CodeInternalError, Message: w.StatusMessage}
+	w.LastUpdatedAt = l.now().UTC().Format(time.RFC3339Nano)
+
+	return w, true
+}

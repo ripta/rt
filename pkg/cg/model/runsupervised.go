@@ -64,6 +64,9 @@ type SuperviseOptions struct {
 	Pool      string
 	SessionID string
 
+	// TaskInfo is set when an MCP task starts the run. It is written into every record of the run.
+	TaskInfo
+
 	// Parallelism is used only for the history record. It is 0 for a standalone run.
 	Parallelism int
 }
@@ -109,7 +112,7 @@ func RunSupervised(args []string, opts SuperviseOptions) (*CaptureRun, error) {
 			command, sandbox, skipped = opts.Sandbox.Command, opts.Sandbox.Name, opts.Sandbox.Skipped
 		}
 
-		info := RunInfo{ID: cap.ID, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: opts.Pool, SessionID: opts.SessionID, StartedAt: time.Now().UTC()}
+		info := RunInfo{ID: cap.ID, Command: command, Sandbox: sandbox, SandboxSkipped: skipped, Cwd: cwd, Pool: opts.Pool, SessionID: opts.SessionID, StartedAt: time.Now().UTC(), TaskInfo: opts.TaskInfo}
 		_ = WriteStartDebug(cap.Dir, buildStartDebug(info, opts.Env, resolved, err))
 		return nil, &StartFailure{RunID: cap.ID, Dir: cap.Dir, Err: err}
 	}
@@ -141,7 +144,7 @@ func RunSupervised(args []string, opts SuperviseOptions) (*CaptureRun, error) {
 		return failStart(fmt.Errorf("starting supervisor: %w", err))
 	}
 
-	spec := SuperviseSpec{Argv: args, InnerExec: opts.InnerExec, Sandbox: opts.Sandbox, Cwd: cwd, Env: opts.Env, Pool: opts.Pool, SessionID: opts.SessionID, Parallelism: opts.Parallelism}
+	spec := SuperviseSpec{Argv: args, InnerExec: opts.InnerExec, Sandbox: opts.Sandbox, Cwd: cwd, Env: opts.Env, Pool: opts.Pool, SessionID: opts.SessionID, TaskInfo: opts.TaskInfo, Parallelism: opts.Parallelism}
 	if resolved != nil {
 		spec.Resolved = resolved.Resolved
 		spec.Canonical = resolved.Canonical

@@ -149,10 +149,11 @@ func nestedRefusalText(tool string, asks []declinedAsk, pool bool, single, many 
 
 // readNested reads the answers to the sandbox forms of a retry. It returns the commands the user
 // agreed to run without their profile and those whose prompt was declined or cancelled. A missing
-// or mistyped answer is an error, which the caller reports once every form has been read.
+// or mistyped answer is an error, which the caller reports once every form has been read. With
+// partial set, it only lists the commands as unanswered.
 //
 // A command the live rules no longer ask about gates nothing, and its answer is not read.
-func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sandboxPlan) (approved []int, declined []declinedAsk, unanswered []int, err error) {
+func readNested(call approvalCall, entry *pendingEntry, asks []int, partial bool) (approved []int, declined []declinedAsk, unanswered []int, err error) {
 	asking := func(ids []int) []int {
 		return slices.DeleteFunc(slices.Clone(ids), func(i int) bool { return !slices.Contains(asks, i) })
 	}
@@ -170,7 +171,7 @@ func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sand
 
 		res, answerErr := elicitAnswer(call.Responses, id)
 		if answerErr != nil {
-			if err == nil {
+			if err == nil && !partial {
 				err = answerErr
 			}
 
@@ -181,7 +182,7 @@ func readNested(call approvalCall, entry *pendingEntry, asks []int, plans []sand
 
 		if res.Action != actionAccept {
 			for _, i := range cmds {
-				declined = append(declined, declinedAsk{Index: i, Argv: call.Argvs[i], Sandbox: plans[i].Sandbox.Name, Dismissed: res.Action == actionCancel})
+				declined = append(declined, declinedAsk{Index: i, Argv: call.Argvs[i], Sandbox: entry.Commands[i].NestedSandbox, Dismissed: res.Action == actionCancel})
 			}
 
 			continue

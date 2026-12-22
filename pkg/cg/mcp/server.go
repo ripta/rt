@@ -133,6 +133,16 @@ type serverOption func(*serverConfig)
 
 type serverConfig struct {
 	taskProbeLog string
+
+	// now and loc are the clock and the zone every task reads. No task code calls time.Now or
+	// time.Local, so a test fixes both.
+	now func() time.Time
+	loc *time.Location
+}
+
+// withClock sets the clock and the zone the task layer and the approval forms use.
+func withClock(now func() time.Time, loc *time.Location) serverOption {
+	return func(c *serverConfig) { c.now, c.loc = now, loc }
 }
 
 func withTaskProbeLog(path string) serverOption {
@@ -145,7 +155,7 @@ func withTaskProbeLog(path string) serverOption {
 // fixed for the process's lifetime. supervisor is the cg executable recorded at start, checked
 // before every spawn.
 func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity, opts ...serverOption) (*mcpsdk.Server, error) {
-	var cfg serverConfig
+	cfg := serverConfig{now: time.Now, loc: time.Local}
 	for _, opt := range opts {
 		opt(&cfg)
 	}
@@ -160,9 +170,14 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 		Instructions: serverInstructions(g.invocationName()),
 		Capabilities: caps,
 	})
+	layer := newTaskLayer(cfg.now)
+	if err := layer.register(s); err != nil {
+		return nil, fmt.Errorf("registering the task methods: %w", err)
+	}
+
 	reg := newRunRegistry()
 	origin := runOrigin{SessionID: sessionID, Supervisor: supervisor}
-	registerRun(s, reg, g, origin)
+	registerRun(s, reg, g, origin, newTaskApprovals(layer, cfg.loc))
 	registerRunMany(s, reg, g, origin)
 	registerList(s)
 	registerMeta(s)
@@ -178,11 +193,6 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerElicitTest(s, g)
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
-
-	layer := newTaskLayer(time.Now)
-	if err := layer.register(s); err != nil {
-		return nil, fmt.Errorf("registering the task methods: %w", err)
-	}
 
 	probe := newTaskProbe(layer)
 	probe.logPath = cfg.taskProbeLog
