@@ -553,6 +553,13 @@ that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 | `cg_note_delete` | Delete a note by ID. |
 | `cg_note_grep` | Search note bodies and return whole matching notes. |
 
+The server instructions and the tool descriptions tell agents when to choose
+these tools. `cg_run` and `cg_run_many` suit builds, tests, and other slow or
+noisy commands. A shell tool suits quick lookups, pipelines, and loops over
+quick commands. `cg_run` starts no shell, so `|` and `>` reach the command as
+literal arguments. The full output is saved, so there is no need to pipe to
+`tail` or redirect to a file.
+
 Sharing depends on both sides resolving the same `TMPDIR`. A sandboxed shell,
 such as Claude Code's Bash tool, usually gets its own `TMPDIR` while the MCP
 server keeps the user's. `cg_info` reports the server's `capture_root`. Setting

@@ -64,7 +64,9 @@ type runOutput struct {
 func registerRun(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrigin) {
 	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_run",
-		Description: "Run a command with capture. Returns metadata, exit code, and short head-excerpts of stdout and stderr. The run is recorded on disk under $TMPDIR/cg/<id>/ and can be inspected with the other cg tools. Set wait_timeout_auto to size the wait from earlier runs of the same command. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history.",
+		Description: "Run a command with capture. Prefer this over your shell tool for builds, tests, and other slow or noisy commands. " +
+			"Full output is saved, so you can page or search it later without rerunning. Each run's duration is recorded, so wait_timeout_auto can size later waits. Pass the plain command: there is no shell, so | and > are passed as literal arguments, and saved output makes piping to tail or redirecting to a file unnecessary. Use your shell tool for quick lookups, pipelines, and loops over quick commands. " +
+			"Returns metadata, exit code, and short head-excerpts of stdout and stderr. The run is recorded on disk under $TMPDIR/cg/<id>/ and can be inspected with the other cg tools. Set wait_timeout_auto to size the wait from earlier runs of the same command. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history.",
 		InputSchema: requiredInputSchema[runInput](),
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in runInput) (*mcpsdk.CallToolResult, runOutput, error) {
 		return handleRun(ctx, reg, g, req, origin, in)

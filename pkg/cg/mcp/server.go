@@ -103,7 +103,9 @@ func rulesInstructions(invocation string) string {
 //
 // A blocking call stays alive past the client's idle timeout because cg mcp sends progress
 // notifications while it waits.
-const baseServerInstructions = `For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
+const baseServerInstructions = `Prefer cg_run or cg_run_many over your shell tool for builds, tests, and other slow or noisy commands. Full output is saved, so you can page or search it later without rerunning. Each run's duration is recorded, so wait_timeout_auto can size later waits. Pass the plain command: there is no shell, so | and > are passed as literal arguments, and saved output makes piping to tail or redirecting to a file unnecessary. Use your shell tool for quick lookups, pipelines, and loops over quick commands.
+
+For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
 
 Do not guess the expected duration. Call cg_stats with the command to see how long earlier runs took, or set wait_timeout_auto so cg sizes the wait from that history. An explicit wait_timeout_ms wins over wait_timeout_auto. The response reports the value used as wait_timeout_ms_used.
 
