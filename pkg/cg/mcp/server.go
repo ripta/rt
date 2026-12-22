@@ -79,7 +79,7 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 		return fmt.Errorf("recording the cg executable: %w", err)
 	}
 
-	s, err := newServer(v, time.Now(), sessionID, g, supervisor)
+	s, err := newServer(v, time.Now(), sessionID, g, supervisor, withTaskProbeLog(os.Getenv(taskProbeLogEnv)))
 	if err != nil {
 		return err
 	}
@@ -122,12 +122,32 @@ type runOrigin struct {
 	Supervisor *model.ExecIdentity
 }
 
+// taskProbeLogEnv names the file the task probe appends its events to. The probe's in-memory log
+// dies with the server, so a run that restarts the server sets it to read the log afterwards.
+const taskProbeLogEnv = "CG_TASK_TEST_LOG"
+
+// serverOption adjusts a server newServer builds. Tests that need none pass none.
+type serverOption func(*serverConfig)
+
+type serverConfig struct {
+	taskProbeLog string
+}
+
+func withTaskProbeLog(path string) serverOption {
+	return func(c *serverConfig) { c.taskProbeLog = path }
+}
+
 // newServer constructs a fully-registered MCP server. Pulled out so tests can
 // drive it without going through stdio. startedAt is the server's start time
 // and sessionID names this server process; both are reported by cg_info and
 // fixed for the process's lifetime. supervisor is the cg executable recorded at start, checked
 // before every spawn.
-func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity) (*mcpsdk.Server, error) {
+func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity, opts ...serverOption) (*mcpsdk.Server, error) {
+	var cfg serverConfig
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
 	// The tasks extension is advertised for the cg_task_test probe, the only tool that answers with
 	// a task. Logging is listed because setting capabilities replaces the SDK's default, which is
 	// logging alone.
@@ -157,7 +177,13 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
 
-	if err := registerTaskTest(s, newTaskProbe(time.Now)); err != nil {
+	probe := newTaskProbe(time.Now)
+	probe.logPath = cfg.taskProbeLog
+	if probe.logPath != "" {
+		probe.record(taskEvent{Method: "server", Detail: fmt.Sprintf("started, pid %d", os.Getpid())})
+	}
+
+	if err := registerTaskTest(s, probe); err != nil {
 		return nil, fmt.Errorf("registering %s: %w", taskProbeTool, err)
 	}
 

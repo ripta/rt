@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -393,5 +396,192 @@ func answerKeys(t *testing.T, p *taskProbe, id string, keys ...string) {
 
 	if _, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: responses}); err != nil {
 		t.Fatalf("tasks/update: %v", err)
+	}
+}
+
+// TestTaskProbeTTL proves the task carries the ttl_ms the call asked for, and null otherwise. A live
+// run uses it to see which ttlMs values an older Claude Code build reads.
+func TestTaskProbeTTL(t *testing.T) {
+	p := newTaskProbe(time.Now)
+
+	ttl := int64(60000)
+	withTTL := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer, TTLMs: &ttl})
+	if got := getProbeTask(t, p, withTTL)["ttlMs"]; got != float64(ttl) {
+		t.Errorf("ttlMs = %v, want %d", got, ttl)
+	}
+
+	withoutTTL := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer})
+	if got, ok := getProbeTask(t, p, withoutTTL)["ttlMs"]; !ok || got != nil {
+		t.Errorf("ttlMs = %v (present %v), want null", got, ok)
+	}
+}
+
+// TestTaskProbeWorkingStaysUntilCancelled proves the working case never ends on its own, so a live
+// run sees a tasks/cancel only when the client sends one.
+func TestTaskProbeWorkingStaysUntilCancelled(t *testing.T) {
+	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	p := newTaskProbe(clock.Now)
+
+	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseWorking})
+
+	clock.Advance(time.Hour)
+	if got := getProbeTask(t, p, id)["status"]; got != taskWorking {
+		t.Fatalf("status after an hour = %v, want working", got)
+	}
+
+	ack, err := p.cancel(context.Background(), nil, &taskIDParams{TaskID: id})
+	if err != nil {
+		t.Fatalf("tasks/cancel: %v", err)
+	}
+	assertWire(t, "CancelTaskResult", ack)
+
+	if got := getProbeTask(t, p, id)["status"]; got != taskCancelled {
+		t.Errorf("status after cancel = %v, want cancelled", got)
+	}
+
+	if !logMentions(p, "tasks/cancel") {
+		t.Errorf("log = %+v, want the cancel", p.events)
+	}
+}
+
+// TestTaskProbeAddsAKeyAfterAnUpdate proves the addkey case keeps the task waiting after its first
+// forms are answered, and lists one fresh key. A live run reads it to learn whether Claude Code shows
+// a key that first appears after a tasks/update.
+func TestTaskProbeAddsAKeyAfterAnUpdate(t *testing.T) {
+	p := newTaskProbe(time.Now)
+
+	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseAddKey})
+	answerKeys(t, p, id, taskProbeKey(1))
+
+	task := getProbeTask(t, p, id)
+	if task["status"] != taskInputRequired {
+		t.Fatalf("status = %v, want input_required", task["status"])
+	}
+
+	outstanding := task["inputRequests"].(map[string]any)
+	if _, ok := outstanding[taskProbeKey(2)]; !ok || len(outstanding) != 1 {
+		t.Fatalf("outstanding = %v, want only %s", outstanding, taskProbeKey(2))
+	}
+
+	answerKeys(t, p, id, taskProbeKey(2))
+
+	if got := getProbeTask(t, p, id)["status"]; got != taskCompleted {
+		t.Errorf("status = %v, want completed after the fresh key is answered", got)
+	}
+}
+
+// TestTaskProbeLogsClientCapabilities proves a task call's full per-request capabilities reach the log
+// as the client sent them, fields the typed capabilities drop included. It also proves the log file
+// gets each event, so a restarted server leaves the earlier server's events to read.
+func TestTaskProbeLogsClientCapabilities(t *testing.T) {
+	p := newTaskProbe(time.Now)
+	p.logPath = filepath.Join(t.TempDir(), "probe.jsonl")
+
+	call := probeCall(t, taskProbeInput{Case: taskCaseAnswer}, true)
+	caps := call.Params.Meta[mcpsdk.MetaKeyClientCapabilities].(map[string]any)
+	caps["surface"] = map[string]any{"name": "terminal"}
+
+	if _, err := p.middleware(fellThrough)(context.Background(), "tools/call", call); err != nil {
+		t.Fatalf("tools/call: %v", err)
+	}
+
+	for name, events := range map[string][]taskEvent{"memory": p.events, "file": readProbeLog(t, p.logPath)} {
+		if len(events) != 1 {
+			t.Fatalf("%s log has %d events, want 1", name, len(events))
+		}
+
+		var got map[string]any
+		if err := json.Unmarshal(events[0].Caps, &got); err != nil {
+			t.Fatalf("%s log caps %q: %v", name, events[0].Caps, err)
+		}
+
+		if _, ok := got["surface"]; !ok {
+			t.Errorf("%s log caps = %v, want the surface field kept", name, got)
+		}
+		if _, ok := got["extensions"]; !ok {
+			t.Errorf("%s log caps = %v, want the extensions kept", name, got)
+		}
+
+		if !strings.Contains(string(events[0].Meta), mcpsdk.MetaKeyClientCapabilities) {
+			t.Errorf("%s log meta = %s, want the whole _meta", name, events[0].Meta)
+		}
+	}
+}
+
+func readProbeLog(t *testing.T, path string) []taskEvent {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("reading probe log: %v", err)
+	}
+
+	var events []taskEvent
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		var e taskEvent
+		if err := json.Unmarshal([]byte(line), &e); err != nil {
+			t.Fatalf("decoding log line %q: %v", line, err)
+		}
+
+		events = append(events, e)
+	}
+
+	return events
+}
+
+// TestTaskProbeSyncAsksPastTheCap proves the sync case returns more input requests than Claude Code's
+// 16-key cap on a task, with no task, and that every answer comes back on the retry. A live run reads
+// how many forms Claude Code shows for it.
+func TestTaskProbeSyncAsksPastTheCap(t *testing.T) {
+	const forms = 18
+
+	var asked atomic.Int32
+
+	cs := connectElicitProbe(t, protocolMultiRoundTrip, func(context.Context, *mcpsdk.ElicitRequest) (*mcpsdk.ElicitResult, error) {
+		asked.Add(1)
+		return &mcpsdk.ElicitResult{Action: "accept", Content: map[string]any{"note": "hi"}}, nil
+	})
+
+	res, err := cs.CallTool(context.Background(), &mcpsdk.CallToolParams{Name: taskProbeTool, Arguments: map[string]any{"case": taskCaseSync, "requests": forms}})
+	if err != nil {
+		t.Fatalf("CallTool: %v", err)
+	}
+
+	data, err := json.Marshal(res.StructuredContent)
+	if err != nil {
+		t.Fatalf("marshaling output: %v", err)
+	}
+
+	var out taskProbeOutput
+	if err := json.Unmarshal(data, &out); err != nil {
+		t.Fatalf("decoding output: %v", err)
+	}
+
+	if got := asked.Load(); got != forms {
+		t.Errorf("forms asked = %d, want %d", got, forms)
+	}
+	if want := fmt.Sprintf("%d of %d form(s) answered", forms, forms); !strings.Contains(out.Note, want) {
+		t.Errorf("note = %q, want it to contain %q", out.Note, want)
+	}
+}
+
+// TestTaskProbeRejectsMoreThanTheMaxForms proves a count past the probe's range is an error, not a
+// silent clamp.
+func TestTaskProbeRejectsMoreThanTheMaxForms(t *testing.T) {
+	if _, err := taskProbeArgs(taskProbeInput{Case: taskCaseSync, Requests: taskProbeMaxRequests + 1}); err == nil {
+		t.Fatal("err = nil, want a range error")
+	}
+}
+
+// TestServerLogsItsStartToTheProbeFile proves a server built with a probe log file writes a start line,
+// so a run that restarts the server can tell the new server from silence.
+func TestServerLogsItsStartToTheProbeFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "probe.jsonl")
+
+	_ = mustServer(t)(newServer("test", time.Now(), "SESS", &gate{blindlyAllow: true}, nil, withTaskProbeLog(path)))
+
+	events := readProbeLog(t, path)
+	if len(events) != 1 || events[0].Method != "server" || !strings.Contains(events[0].Detail, fmt.Sprintf("pid %d", os.Getpid())) {
+		t.Errorf("events = %+v, want one server start line carrying the pid", events)
 	}
 }
