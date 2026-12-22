@@ -1,0 +1,49 @@
+{
+  "records": [
+    {
+      "kind": "run",
+      "id": "BBBBBB",
+      "place": "stdout",
+      "count": 1,
+      "preview": "needle",
+      "pool": "PPPPPP"
+    },
+    {
+      "kind": "note",
+      "id": "NNNNNN",
+      "place": "message",
+      "count": 1,
+      "preview": "found a needle",
+      "keys": {
+        "commit": "needle123",
+        "pr": "7"
+      }
+    },
+    {
+      "kind": "note",
+      "id": "NNNNNN",
+      "place": "tags",
+      "count": 1,
+      "preview": "commit=needle123",
+      "keys": {
+        "commit": "needle123",
+        "pr": "7"
+      }
+    },
+    {
+      "kind": "run",
+      "id": "AAAAAA",
+      "place": "command",
+      "count": 1,
+      "preview": "sh -c 'echo needle'"
+    },
+    {
+      "kind": "run",
+      "id": "AAAAAA",
+      "place": "stdout",
+      "count": 2,
+      "preview": "a needle"
+    }
+  ],
+  "truncated": true
+}

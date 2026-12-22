@@ -132,34 +132,92 @@ func grepTargetStreams(streams string) []string {
 	}
 }
 
+// grepCore is the compiled form of a text or pattern query. Matcher, counter, and locator all read
+// it, so cg grep and cg search cannot disagree on what matches.
+type grepCore struct {
+	re     *regexp.Regexp
+	needle []byte
+	fold   bool
+}
+
+// newGrepCore compiles a fixed string or an RE2 regex. text wins when it is non-empty.
+func newGrepCore(text, pattern string, caseInsensitive bool) (*grepCore, error) {
+	if text != "" {
+		needle := []byte(text)
+		if caseInsensitive {
+			needle = bytes.ToLower(needle)
+		}
+		return &grepCore{needle: needle, fold: caseInsensitive}, nil
+	}
+
+	expr := pattern
+	if caseInsensitive {
+		expr = "(?i)" + expr
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil, fmt.Errorf("invalid pattern: %w", err)
+	}
+	return &grepCore{re: re}, nil
+}
+
+// haystack returns b, lowered when a fixed string folds case.
+func (c *grepCore) haystack(b []byte) []byte {
+	if c.fold {
+		return bytes.ToLower(b)
+	}
+	return b
+}
+
+func (c *grepCore) match(b []byte) bool {
+	if c.re != nil {
+		return c.re.Match(b)
+	}
+	return bytes.Contains(c.haystack(b), c.needle)
+}
+
+// count returns the number of non-overlapping matches in b.
+func (c *grepCore) count(b []byte) int {
+	if c.re != nil {
+		return len(c.re.FindAllIndex(b, -1))
+	}
+	return bytes.Count(c.haystack(b), c.needle)
+}
+
+// firstLine returns the zero-based index of the line where the first match starts, or -1. Lowering
+// can change a text's byte length, so the line comes from counting newlines in the lowered text and
+// never from an offset into the original.
+func (c *grepCore) firstLine(b []byte) int {
+	at := -1
+	if c.re != nil {
+		if loc := c.re.FindIndex(b); loc != nil {
+			at = loc[0]
+		}
+		b = b[:max(at, 0)]
+	} else {
+		h := c.haystack(b)
+		at = bytes.Index(h, c.needle)
+		b = h[:max(at, 0)]
+	}
+
+	if at < 0 {
+		return -1
+	}
+	return bytes.Count(b, []byte("\n"))
+}
+
 // buildGrepMatcher compiles the options into a single line predicate.
 // InvertMatch negates the predicate after the underlying match test.
 func buildGrepMatcher(opts GrepOptions) (func([]byte) bool, error) {
-	var match func([]byte) bool
-	if opts.Text != "" {
-		if opts.CaseInsensitive {
-			needle := bytes.ToLower([]byte(opts.Text))
-			match = func(line []byte) bool { return bytes.Contains(bytes.ToLower(line), needle) }
-		} else {
-			needle := []byte(opts.Text)
-			match = func(line []byte) bool { return bytes.Contains(line, needle) }
-		}
-	} else {
-		expr := opts.Pattern
-		if opts.CaseInsensitive {
-			expr = "(?i)" + expr
-		}
-		re, err := regexp.Compile(expr)
-		if err != nil {
-			return nil, fmt.Errorf("invalid pattern: %w", err)
-		}
-		match = re.Match
+	core, err := newGrepCore(opts.Text, opts.Pattern, opts.CaseInsensitive)
+	if err != nil {
+		return nil, err
 	}
+
 	if opts.InvertMatch {
-		inner := match
-		return func(line []byte) bool { return !inner(line) }, nil
+		return func(line []byte) bool { return !core.match(line) }, nil
 	}
-	return match, nil
+	return core.match, nil
 }
 
 // grepStream scans path line by line, appending matches to *acc until the
@@ -176,24 +234,48 @@ func grepStream(path, stream string, matcher func([]byte) bool, maxMatches int, 
 	}
 	defer f.Close()
 
-	r := bufio.NewReader(f)
+	more := false
+	err = scanLines(f, func(lineNo int64, line []byte) (bool, error) {
+		if !matcher(line) {
+			return false, nil
+		}
+		if len(*acc) >= maxMatches {
+			more = true
+			return true, nil
+		}
+		*acc = append(*acc, newGrepMatch(stream, lineNo, line))
+		return false, nil
+	})
+	if err != nil {
+		return false, fmt.Errorf("reading %s: %w", stream, err)
+	}
+	return more, nil
+}
+
+// scanLines calls fn for each line of r, numbered from 1, until fn reports stop or returns an error.
+// The line rule is readGrepLine's: a trailing newline is dropped, a line is capped at
+// maxGrepLineBytes, and a final line with no newline counts only when it is not empty.
+func scanLines(r io.Reader, fn func(lineNo int64, line []byte) (stop bool, err error)) error {
+	br := bufio.NewReader(r)
+
 	var lineNo int64
 	for {
-		line, err := readGrepLine(r)
+		line, err := readGrepLine(br)
 		if err != nil && !errors.Is(err, io.EOF) {
-			return false, fmt.Errorf("reading %s: %w", stream, err)
+			return err
 		}
 		if len(line) > 0 || err == nil {
 			lineNo++
-			if matcher(line) {
-				if len(*acc) >= maxMatches {
-					return true, nil
-				}
-				*acc = append(*acc, newGrepMatch(stream, lineNo, line))
+			stop, ferr := fn(lineNo, line)
+			if ferr != nil {
+				return ferr
+			}
+			if stop {
+				return nil
 			}
 		}
 		if errors.Is(err, io.EOF) {
-			return false, nil
+			return nil
 		}
 	}
 }

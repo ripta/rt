@@ -1,0 +1,7 @@
+KIND   ID       PLACE     COUNT   DETAIL                  PREVIEW
+run    BBBBBB   stdout    1       pool=PPPPPP             needle
+note   NNNNNN   message   1       commit=needle123 pr=7   found a needle
+note   NNNNNN   tags      1       commit=needle123 pr=7   commit=needle123
+run    AAAAAA   command   1       -                       sh -c 'echo needle'
+run    AAAAAA   stdout    2       -                       a needle
+run    AAAAAA   stderr    1       -                       \x1b[31mneedle\x1b[0m\ttabbed

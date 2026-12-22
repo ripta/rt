@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
-	"path/filepath"
 	"sort"
 	"time"
 
@@ -94,7 +93,6 @@ func handleList(_ context.Context, _ *mcpsdk.CallToolRequest, in listInput) (*mc
 	default:
 		return nil, listOutput{}, fmt.Errorf("invalid pool %q: want a pool ID, none, or any", in.Pool)
 	}
-	memberMode := poolFilter != "" && poolFilter != listPoolNone && poolFilter != listPoolAny
 
 	state := in.State
 	if state == "" {
@@ -136,118 +134,71 @@ func handleList(_ context.Context, _ *mcpsdk.CallToolRequest, in listInput) (*mc
 		return nil, listOutput{}, err
 	}
 
-	root := model.CaptureRoot()
-	entries, err := model.ReadCaptureRoot()
+	rows, err := model.ListRunRows(model.RunFilter{
+		Pool:      poolFilter,
+		State:     state,
+		ExitCode:  exitFilter,
+		Time:      timeFilter,
+		SessionID: in.SessionID,
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, listOutput{Runs: []listRun{}}, nil
 	}
 	if err != nil {
-		return nil, listOutput{}, fmt.Errorf("reading capture root: %w", err)
+		return nil, listOutput{}, err
 	}
 
-	type row struct {
-		mtime       time.Time
-		filterStart time.Time
-		run         listRun
+	sort.Slice(rows, func(i, j int) bool {
+		return rows[i].Mtime().After(rows[j].Mtime())
+	})
+	if len(rows) > limit {
+		rows = rows[:limit]
 	}
-	rows := make([]row, 0, len(entries))
-	poolDirs := make(map[string]bool)
-	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() || !model.IsValidRunID(name) {
-			continue
+
+	out := listOutput{Runs: make([]listRun, len(rows))}
+	for i, r := range rows {
+		out.Runs[i] = listRunFromRow(r)
+	}
+	return nil, out, nil
+}
+
+// listRunFromRow converts one classified row to its cg_list shape.
+func listRunFromRow(r model.RunRow) listRun {
+	switch {
+	case r.Pool() != nil:
+		m := r.Pool()
+		counts := m.Counts()
+		started := m.StartedAt
+		return listRun{
+			ID:         r.ID(),
+			State:      r.State(),
+			Kind:       listKindPool,
+			SessionID:  m.SessionID,
+			Counts:     &counts,
+			StartedAt:  &started,
+			FinishedAt: m.FinishedAt,
 		}
-		info, err := e.Info()
-		if err != nil {
-			continue
+	case r.Debug() != nil:
+		dbg := r.Debug()
+		started := dbg.StartedAt
+		return listRun{
+			ID:         r.ID(),
+			State:      stateFailed,
+			Pool:       dbg.Pool,
+			SessionID:  dbg.SessionID,
+			Command:    dbg.Command,
+			StartedAt:  &started,
+			StartError: dbg.StartError,
 		}
-		mtime := info.ModTime()
-		dir := filepath.Join(root, name)
-
-		meta, err := model.ReadMeta(dir)
-		if err != nil {
-			// No meta.json: a pool dir (has pool.json), a failed run (has
-			// debug.json), or a run still in flight (none of them present yet).
-			if m, perr := model.ReadPoolManifest(dir); perr == nil {
-				poolDirs[name] = true
-				counts := m.Counts()
-				started := m.StartedAt
-				rows = append(rows, row{
-					mtime:       mtime,
-					filterStart: m.StartedAt,
-					run: listRun{
-						ID:         name,
-						State:      model.PoolState(dir, m),
-						Kind:       listKindPool,
-						SessionID:  m.SessionID,
-						Counts:     &counts,
-						StartedAt:  &started,
-						FinishedAt: m.FinishedAt,
-					},
-				})
-				continue
-			}
-			if dbg, dbgErr := model.ReadStartDebug(dir); dbgErr == nil {
-				started := dbg.StartedAt
-				rows = append(rows, row{
-					mtime:       mtime,
-					filterStart: dbg.StartedAt,
-					run: listRun{
-						ID:         name,
-						State:      stateFailed,
-						Pool:       dbg.Pool,
-						SessionID:  dbg.SessionID,
-						Command:    dbg.Command,
-						StartedAt:  &started,
-						StartError: dbg.StartError,
-					},
-				})
-				continue
-			}
-			// A running capture writes start.json with its command and precise
-			// start time; fall back to the run dir's mtime when it is absent.
-			hasLock := model.LockFileExists(dir)
-			si, siErr := model.ReadStartInfo(dir)
-			hasStart := siErr == nil
-
-			// A released run lock with no meta.json means the supervisor died
-			// before recording the run's exit: the run is abandoned, not running.
-			// No lock file, pid file, or start.json at all means no liveness
-			// signal has ever been recorded for this directory: unknown, not
-			// running.
-			rowState := stateRunning
-			switch {
-			case !hasLock && !hasStart:
-				rowState = stateUnknown
-			case model.RunLockReleased(dir):
-				rowState = stateAbandoned
-			}
-
-			r := listRun{ID: name, State: rowState}
-			filterStart := mtime
-			if hasStart {
-				started := si.StartedAt
-				r.StartedAt = &started
-				r.Command = si.Command
-				r.Pool = si.Pool
-				r.SessionID = si.SessionID
-				filterStart = si.StartedAt
-			} else {
-				started := mtime
-				r.StartedAt = &started
-				r.StartedAtApprox = true
-			}
-			rows = append(rows, row{mtime: mtime, filterStart: filterStart, run: r})
-			continue
-		}
-
+	case r.Meta() != nil:
+		meta := r.Meta()
 		started := meta.StartedAt
 		finished := meta.FinishedAt
 		duration := meta.DurationMs
 		exit := meta.ExitCode
 		stdoutLines := meta.StdoutLines
 		stderrLines := meta.StderrLines
-		r := listRun{
+		out := listRun{
 			ID:          meta.ID,
 			State:       stateFinished,
 			Pool:        meta.Pool,
@@ -262,95 +213,25 @@ func handleList(_ context.Context, _ *mcpsdk.CallToolRequest, in listInput) (*mc
 		}
 		if meta.Signal != nil {
 			sig := *meta.Signal
-			r.Signal = &sig
+			out.Signal = &sig
 		}
-		rows = append(rows, row{mtime: mtime, filterStart: meta.StartedAt, run: r})
+		return out
 	}
 
-	// The pool filter runs before the state filter so collapsing is independent
-	// of which states survive. A member whose pool dir is gone is an orphan and
-	// counts as standalone.
-	kept := rows[:0]
-	for _, r := range rows {
-		switch {
-		case memberMode:
-			if r.run.Pool != poolFilter {
-				continue
-			}
-		case poolFilter == listPoolAny:
-		case poolFilter == listPoolNone:
-			if r.run.Kind == listKindPool || (r.run.Pool != "" && poolDirs[r.run.Pool]) {
-				continue
-			}
-		default:
-			if r.run.Kind != listKindPool && r.run.Pool != "" && poolDirs[r.run.Pool] {
-				continue
-			}
-		}
-		kept = append(kept, r)
-	}
-	rows = kept
-
-	if memberMode && len(rows) == 0 && !poolDirs[poolFilter] {
-		return nil, listOutput{}, fmt.Errorf("unknown pool id: %s", poolFilter)
+	// A running capture writes start.json with its command and precise start time. Without it the
+	// run dir's mtime stands in, and the row says so.
+	out := listRun{ID: r.ID(), State: r.State()}
+	if si := r.Start(); si != nil {
+		started := si.StartedAt
+		out.StartedAt = &started
+		out.Command = si.Command
+		out.Pool = si.Pool
+		out.SessionID = si.SessionID
+		return out
 	}
 
-	if state != listStateAll {
-		kept = rows[:0]
-		for _, r := range rows {
-			if r.run.State == state {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	if exitFilter != nil {
-		kept = rows[:0]
-		for _, r := range rows {
-			switch {
-			case r.run.Kind == listKindPool:
-				kept = append(kept, r) // pool summary rows always pass through
-			case r.run.ExitCode != nil && exitFilter.Match(*r.run.ExitCode):
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	if sinceT != nil || beforeT != nil {
-		kept = rows[:0]
-		for _, r := range rows {
-			if timeFilter.Match(r.filterStart) {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	// The session filter is a plain equality match on the row's own session,
-	// spanning standalone rows and pool rows alike. An unmatched session yields
-	// an empty list, not an error.
-	if in.SessionID != "" {
-		kept = rows[:0]
-		for _, r := range rows {
-			if r.run.SessionID == in.SessionID {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	sort.Slice(rows, func(i, j int) bool {
-		return rows[i].mtime.After(rows[j].mtime)
-	})
-	if len(rows) > limit {
-		rows = rows[:limit]
-	}
-
-	out := listOutput{Runs: make([]listRun, len(rows))}
-	for i, r := range rows {
-		out.Runs[i] = r.run
-	}
-	return nil, out, nil
+	started := r.Mtime()
+	out.StartedAt = &started
+	out.StartedAtApprox = true
+	return out
 }
