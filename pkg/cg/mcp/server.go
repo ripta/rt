@@ -150,8 +150,8 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 		opt(&cfg)
 	}
 
-	// The tasks extension is advertised for the cg_task_test probe, the only tool that answers with
-	// a task. Logging is listed because setting capabilities replaces the SDK's default, which is
+	// The tasks extension is advertised for the tools that answer with a task, through the task layer
+	// registered below. Logging is listed because setting capabilities replaces the SDK's default, which is
 	// logging alone.
 	caps := &mcpsdk.ServerCapabilities{Logging: &mcpsdk.LoggingCapabilities{}}
 	caps.AddExtension(tasksExtension, map[string]any{})
@@ -179,15 +179,18 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
 
-	probe := newTaskProbe(time.Now)
+	layer := newTaskLayer(time.Now)
+	if err := layer.register(s); err != nil {
+		return nil, fmt.Errorf("registering the task methods: %w", err)
+	}
+
+	probe := newTaskProbe(layer)
 	probe.logPath = cfg.taskProbeLog
 	if probe.logPath != "" {
 		probe.record(taskEvent{Method: "server", Detail: fmt.Sprintf("started, pid %d", os.Getpid())})
 	}
 
-	if err := registerTaskTest(s, probe); err != nil {
-		return nil, fmt.Errorf("registering %s: %w", taskProbeTool, err)
-	}
+	registerTaskTest(s, probe)
 
 	return s, nil
 }

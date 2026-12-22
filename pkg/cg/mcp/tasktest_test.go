@@ -12,71 +12,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/jsonschema-go/jsonschema"
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-var errFellThrough = errors.New("fell through to the tool handler")
-
-func fellThrough(context.Context, string, mcpsdk.Request) (mcpsdk.Result, error) {
-	return nil, errFellThrough
-}
-
-// taskSchemaDef validates instances against one definition of the tasks extension's schema, so the
-// probe's wire output is checked against the extension rather than against the probe's own types.
-func taskSchemaDef(t *testing.T, def string) *jsonschema.Resolved {
-	t.Helper()
-
-	data, err := os.ReadFile("testdata/tasks-2026-07-28.schema.json")
-	if err != nil {
-		t.Fatalf("reading schema: %v", err)
-	}
-
-	var root map[string]any
-	if err := json.Unmarshal(data, &root); err != nil {
-		t.Fatalf("decoding schema: %v", err)
-	}
-	root["$ref"] = "#/$defs/" + def
-
-	data, err = json.Marshal(root)
-	if err != nil {
-		t.Fatalf("encoding schema: %v", err)
-	}
-
-	var s jsonschema.Schema
-	if err := json.Unmarshal(data, &s); err != nil {
-		t.Fatalf("loading schema: %v", err)
-	}
-
-	rs, err := s.Resolve(nil)
-	if err != nil {
-		t.Fatalf("resolving %s: %v", def, err)
-	}
-
-	return rs
-}
-
-// assertWire checks that v marshals to an instance of the schema definition def.
-func assertWire(t *testing.T, def string, v any) map[string]any {
-	t.Helper()
-
-	data, err := json.Marshal(v)
-	if err != nil {
-		t.Fatalf("marshaling %s: %v", def, err)
-	}
-
-	var instance map[string]any
-	if err := json.Unmarshal(data, &instance); err != nil {
-		t.Fatalf("decoding %s: %v", def, err)
-	}
-
-	if err := taskSchemaDef(t, def).Validate(instance); err != nil {
-		t.Fatalf("%s does not match the extension schema: %v\n%s", def, err, data)
-	}
-
-	return instance
-}
 
 // probeCall builds a call to the probe tool. withTasks lists the tasks extension in the request's
 // client capabilities, as a 2026-07-28 client does per request.
@@ -97,11 +35,36 @@ func probeCall(t *testing.T, in taskProbeInput, withTasks bool) *mcpsdk.CallTool
 	return &mcpsdk.CallToolRequest{Params: params}
 }
 
-// startProbeTask creates a task through the middleware and returns its id.
+// newTestProbe builds a probe on a layer that reads now.
+func newTestProbe(now func() time.Time) *taskProbe {
+	return newTaskProbe(newTaskLayer(now))
+}
+
+// probeNext is the tool handler as the middleware's next: it decodes the call's arguments and runs the
+// probe, as go-sdk does for the registered tool.
+func probeNext(p *taskProbe) mcpsdk.MethodHandler {
+	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
+		call := req.(*mcpsdk.CallToolRequest)
+
+		var in taskProbeInput
+		if err := json.Unmarshal(call.Params.Arguments, &in); err != nil {
+			return nil, err
+		}
+
+		res, _ := p.handle(ctx, call, in)
+		if res == nil {
+			return &mcpsdk.CallToolResult{}, nil
+		}
+
+		return res, nil
+	}
+}
+
+// startProbeTask creates a task through the layer's middleware and returns its id.
 func startProbeTask(t *testing.T, p *taskProbe, in taskProbeInput) string {
 	t.Helper()
 
-	res, err := p.middleware(fellThrough)(context.Background(), "tools/call", probeCall(t, in, true))
+	res, err := p.layer.middleware(probeNext(p))(context.Background(), "tools/call", probeCall(t, in, true))
 	if err != nil {
 		t.Fatalf("tools/call: %v", err)
 	}
@@ -117,7 +80,7 @@ func startProbeTask(t *testing.T, p *taskProbe, in taskProbeInput) string {
 func getProbeTask(t *testing.T, p *taskProbe, id string) map[string]any {
 	t.Helper()
 
-	w, err := p.get(context.Background(), nil, &taskIDParams{TaskID: id})
+	w, err := p.layer.get(context.Background(), nil, &taskIDParams{TaskID: id})
 	if err != nil {
 		t.Fatalf("tasks/get: %v", err)
 	}
@@ -133,7 +96,7 @@ func answerProbeTask(t *testing.T, p *taskProbe, id, action string) {
 		t.Fatalf("marshaling answer: %v", err)
 	}
 
-	ack, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: map[string]json.RawMessage{taskProbeKey(1): raw}})
+	ack, err := p.layer.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: map[string]json.RawMessage{taskProbeKey(1): raw}})
 	if err != nil {
 		t.Fatalf("tasks/update: %v", err)
 	}
@@ -196,7 +159,7 @@ func TestTaskProbeLifecycle(t *testing.T) {
 	for _, test := range taskProbeTests {
 		t.Run(test.Name, func(t *testing.T) {
 			clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-			p := newTaskProbe(clock.Now)
+			p := newTestProbe(clock.Now)
 
 			id := startProbeTask(t, p, taskProbeInput{Case: test.Case})
 
@@ -238,18 +201,23 @@ func logMentions(p *taskProbe, text string) bool {
 }
 
 // TestTaskProbeNeedsTheExtension proves the probe creates a task only for a request that lists the
-// tasks extension. Answering a client that cannot follow a task would fail its call outright.
+// tasks extension, and never for the log case. Answering a client that cannot follow a task would fail
+// its call outright.
 func TestTaskProbeNeedsTheExtension(t *testing.T) {
-	p := newTaskProbe(time.Now)
+	p := newTestProbe(time.Now)
 
-	_, err := p.middleware(fellThrough)(context.Background(), "tools/call", probeCall(t, taskProbeInput{}, false))
-	if !errors.Is(err, errFellThrough) {
-		t.Fatalf("err = %v, want the call left to the tool handler", err)
-	}
+	for name, call := range map[string]*mcpsdk.CallToolRequest{
+		"no extension": probeCall(t, taskProbeInput{}, false),
+		"log case":     probeCall(t, taskProbeInput{Case: taskCaseLog}, true),
+	} {
+		res, err := p.layer.middleware(probeNext(p))(context.Background(), "tools/call", call)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
 
-	_, err = p.middleware(fellThrough)(context.Background(), "tools/call", probeCall(t, taskProbeInput{Case: taskCaseLog}, true))
-	if !errors.Is(err, errFellThrough) {
-		t.Fatalf("log case: err = %v, want the call left to the tool handler", err)
+		if _, isTask := res.(*taskWire); isTask {
+			t.Errorf("%s: got a task, want the tool's own answer", name)
+		}
 	}
 }
 
@@ -257,10 +225,10 @@ func TestTaskProbeNeedsTheExtension(t *testing.T) {
 // that already ended leaves its status alone.
 func TestTaskProbeCancel(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	p := newTaskProbe(clock.Now)
+	p := newTestProbe(clock.Now)
 
 	waiting := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer})
-	ack, err := p.cancel(context.Background(), nil, &taskIDParams{TaskID: waiting})
+	ack, err := p.layer.cancel(context.Background(), nil, &taskIDParams{TaskID: waiting})
 	if err != nil {
 		t.Fatalf("tasks/cancel: %v", err)
 	}
@@ -272,7 +240,7 @@ func TestTaskProbeCancel(t *testing.T) {
 
 	failed := startProbeTask(t, p, taskProbeInput{Case: taskCaseFail, AfterSeconds: 1})
 	clock.Advance(time.Second)
-	if _, err := p.cancel(context.Background(), nil, &taskIDParams{TaskID: failed}); err != nil {
+	if _, err := p.layer.cancel(context.Background(), nil, &taskIDParams{TaskID: failed}); err != nil {
 		t.Fatalf("tasks/cancel: %v", err)
 	}
 
@@ -347,7 +315,7 @@ func TestTaskProbeWithoutTasksReportsWhy(t *testing.T) {
 // log is what the live run reads to learn whether a client answers forms together or one at a time.
 func TestTaskProbeAnswersInParts(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	p := newTaskProbe(clock.Now)
+	p := newTestProbe(clock.Now)
 
 	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer, Requests: 3})
 
@@ -394,7 +362,7 @@ func answerKeys(t *testing.T, p *taskProbe, id string, keys ...string) {
 		responses[key] = raw
 	}
 
-	if _, err := p.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: responses}); err != nil {
+	if _, err := p.layer.update(context.Background(), nil, &taskUpdateParams{TaskID: id, InputResponses: responses}); err != nil {
 		t.Fatalf("tasks/update: %v", err)
 	}
 }
@@ -402,7 +370,7 @@ func answerKeys(t *testing.T, p *taskProbe, id string, keys ...string) {
 // TestTaskProbeTTL proves the task carries the ttl_ms the call asked for, and null otherwise. A live
 // run uses it to see which ttlMs values an older Claude Code build reads.
 func TestTaskProbeTTL(t *testing.T) {
-	p := newTaskProbe(time.Now)
+	p := newTestProbe(time.Now)
 
 	ttl := int64(60000)
 	withTTL := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer, TTLMs: &ttl})
@@ -420,7 +388,7 @@ func TestTaskProbeTTL(t *testing.T) {
 // run sees a tasks/cancel only when the client sends one.
 func TestTaskProbeWorkingStaysUntilCancelled(t *testing.T) {
 	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	p := newTaskProbe(clock.Now)
+	p := newTestProbe(clock.Now)
 
 	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseWorking})
 
@@ -429,7 +397,7 @@ func TestTaskProbeWorkingStaysUntilCancelled(t *testing.T) {
 		t.Fatalf("status after an hour = %v, want working", got)
 	}
 
-	ack, err := p.cancel(context.Background(), nil, &taskIDParams{TaskID: id})
+	ack, err := p.layer.cancel(context.Background(), nil, &taskIDParams{TaskID: id})
 	if err != nil {
 		t.Fatalf("tasks/cancel: %v", err)
 	}
@@ -448,7 +416,7 @@ func TestTaskProbeWorkingStaysUntilCancelled(t *testing.T) {
 // forms are answered, and lists one fresh key. A live run reads it to learn whether Claude Code shows
 // a key that first appears after a tasks/update.
 func TestTaskProbeAddsAKeyAfterAnUpdate(t *testing.T) {
-	p := newTaskProbe(time.Now)
+	p := newTestProbe(time.Now)
 
 	id := startProbeTask(t, p, taskProbeInput{Case: taskCaseAddKey})
 	answerKeys(t, p, id, taskProbeKey(1))
@@ -474,14 +442,14 @@ func TestTaskProbeAddsAKeyAfterAnUpdate(t *testing.T) {
 // as the client sent them, fields the typed capabilities drop included. It also proves the log file
 // gets each event, so a restarted server leaves the earlier server's events to read.
 func TestTaskProbeLogsClientCapabilities(t *testing.T) {
-	p := newTaskProbe(time.Now)
+	p := newTestProbe(time.Now)
 	p.logPath = filepath.Join(t.TempDir(), "probe.jsonl")
 
 	call := probeCall(t, taskProbeInput{Case: taskCaseAnswer}, true)
 	caps := call.Params.Meta[mcpsdk.MetaKeyClientCapabilities].(map[string]any)
 	caps["surface"] = map[string]any{"name": "terminal"}
 
-	if _, err := p.middleware(fellThrough)(context.Background(), "tools/call", call); err != nil {
+	if _, err := p.layer.middleware(probeNext(p))(context.Background(), "tools/call", call); err != nil {
 		t.Fatalf("tools/call: %v", err)
 	}
 
@@ -490,10 +458,7 @@ func TestTaskProbeLogsClientCapabilities(t *testing.T) {
 			t.Fatalf("%s log has %d events, want 1", name, len(events))
 		}
 
-		var got map[string]any
-		if err := json.Unmarshal(events[0].Caps, &got); err != nil {
-			t.Fatalf("%s log caps %q: %v", name, events[0].Caps, err)
-		}
+		got := events[0].Caps
 
 		if _, ok := got["surface"]; !ok {
 			t.Errorf("%s log caps = %v, want the surface field kept", name, got)
@@ -502,8 +467,8 @@ func TestTaskProbeLogsClientCapabilities(t *testing.T) {
 			t.Errorf("%s log caps = %v, want the extensions kept", name, got)
 		}
 
-		if !strings.Contains(string(events[0].Meta), mcpsdk.MetaKeyClientCapabilities) {
-			t.Errorf("%s log meta = %s, want the whole _meta", name, events[0].Meta)
+		if events[0].Meta[mcpsdk.MetaKeyClientCapabilities] == nil {
+			t.Errorf("%s log meta = %#v, want the whole _meta", name, events[0].Meta)
 		}
 	}
 }
