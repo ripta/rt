@@ -25,7 +25,7 @@ var steeringTests = []steeringTest{
 	{
 		Name: "cg_run_many",
 		Text: func(t *testing.T) string { return toolDescription(t, "cg_run_many") },
-		Want: []string{"Prefer this over a shell loop"},
+		Want: []string{"Use this instead of a shell loop, ;, or &&", `set on_error to "stop"`},
 	},
 }
 
