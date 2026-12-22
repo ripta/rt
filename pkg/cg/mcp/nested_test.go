@@ -128,7 +128,7 @@ func TestGateActsOnTheStoredNestingClass(t *testing.T) {
 				call := nestedCall(n.command())
 				call.CanPrompt = test.CanPrompt
 
-				out, err := n.Gate.check(call)
+				out, err := n.Gate.checkOffering(call, nil)
 
 				if len(test.WantErr) > 0 {
 					if err == nil {
@@ -173,9 +173,9 @@ func TestGateActsOnTheStoredNestingClass(t *testing.T) {
 func TestNestedRunWithoutTheProfileRecordsTheSkipAndSetsNoProxy(t *testing.T) {
 	n := newNestedFixture(t, model.SandboxNested, "run", false)
 
-	_, out, err := handleRun(context.Background(), nil, n.Gate, nil, runOrigin{}, runInput{Command: n.command()})
+	_, out, err := runWithTasks(context.Background(), nil, n.Gate, nil, runOrigin{}, nil, runInput{Command: n.command()})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if want := "proxy=none noproxy=none\nwrote\n"; out.StdoutExcerpt != want {
 		t.Errorf("output = %q, want %q: no proxy variables and no profile", out.StdoutExcerpt, want)
@@ -198,9 +198,9 @@ func TestNestedRunManyRunsEachMemberWithoutItsProfile(t *testing.T) {
 
 	commands := [][]string{n.command(), {"echo", "ok"}}
 
-	_, out, err := handleRunMany(context.Background(), nil, n.Gate, nil, runOrigin{}, runManyInput{Commands: commands})
+	_, out, err := runManyWithTasks(context.Background(), nil, n.Gate, nil, runOrigin{}, nil, runManyInput{Commands: commands})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 
 	for _, run := range out.Runs {
@@ -421,7 +421,7 @@ func TestNestedAskDeclinedKeepsTheRememberOfAnAcceptedRuleForm(t *testing.T) {
 func TestNestedAskRefusesAnApprovalThatNoLongerMatches(t *testing.T) {
 	n := newNestedFixture(t, model.SandboxNested, "ask", false)
 
-	first, err := n.Gate.check(nestedCall(n.command()))
+	first, err := n.Gate.checkOffering(nestedCall(n.command()), nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first check = %+v, %v, want a pending prompt", first, err)
 	}
@@ -430,7 +430,7 @@ func TestNestedAskRefusesAnApprovalThatNoLongerMatches(t *testing.T) {
 	retry := nestedCall(other)
 	retry.State = first.Pending.RequestState
 
-	if _, err := n.Gate.check(retry); err == nil || !strings.Contains(err.Error(), "differs from the one that was approved") {
+	if _, err := n.Gate.checkOffering(retry, nil); err == nil || !strings.Contains(err.Error(), "differs from the one that was approved") {
 		t.Errorf("retry of a different call = %v, want it refused", err)
 	}
 }
@@ -563,7 +563,7 @@ func nestedGateMain(args []string) int {
 		argv := []string{"echo", name}
 		resolved, _ := model.ResolveCommand(argv, "")
 
-		out, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}, CanPrompt: true, MultiRound: true})
+		out, err := g.checkOffering(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}, CanPrompt: true, MultiRound: true}, nil)
 		switch {
 		case err != nil:
 			report.Err = err.Error()
@@ -703,7 +703,7 @@ func TestNestedAskRefusesAnApprovalThatNoLongerMatchesWhatWasShown(t *testing.T)
 		t.Run(test.Name, func(t *testing.T) {
 			n := newNestedFixture(t, model.SandboxNested, "ask", false)
 
-			first, err := n.Gate.check(nestedCall(n.command()))
+			first, err := n.Gate.checkOffering(nestedCall(n.command()), nil)
 			if err != nil || first.Pending == nil {
 				t.Fatalf("first check = %+v, %v, want a pending prompt", first, err)
 			}
@@ -722,7 +722,7 @@ func TestNestedAskRefusesAnApprovalThatNoLongerMatchesWhatWasShown(t *testing.T)
 				retry.Responses[id] = accept(map[string]any{})
 			}
 
-			out, err := n.Gate.check(retry)
+			out, err := n.Gate.checkOffering(retry, nil)
 			if err == nil || !errors.Is(err, ErrPendingApproval) || !strings.Contains(err.Error(), test.WantErr) {
 				t.Errorf("retry = %+v, %v, want a pending refusal containing %q", out, err, test.WantErr)
 			}

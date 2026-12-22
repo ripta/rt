@@ -1274,16 +1274,17 @@ cg answers with a task only when all of these hold:
 - The call is a first call of `cg_run` or `cg_run_many`, and it needs approval.
 - The first round needs at most 16 input keys. A rule form takes one key. A sandbox form and the divergence form take
   one each.
-- The task store, which holds 64 tasks, has room. A task that is waiting or working is never dropped to make room.
+- The task store, which holds 64 tasks, has room. A task that is waiting or working is never dropped to make room. A
+  `cg_task_test` task counts toward the same cap.
 
 Every other call keeps the synchronous flow, which has no deadline. That covers a call that needs no approval, a call
 that a rule refuses, a retry, and a call over 16 keys. A client that lists no extension gets the synchronous flow too. A
 one-shot `claude -p` run lists none. A stream-json run and an Agent SDK session list none unless
 `CLAUDE_AUTO_BACKGROUND_TASKS=1` is set.
 
-The command has not run when the task is created. A decline, a dismissal, an expiry, or a refusal ends the task at once.
-Its result is the refusal with its trailer. Nothing ran. A cancel before the run starts ends the task as cancelled. An
-accept moves the task to working. A working task completes when the run finishes or its wait times out. Its result is
+The command has not run when the task is created. A decline, a dismissal, or a refusal ends the task at once. An expiry
+ends it at the deadline. Its result is the refusal with its trailer. Nothing ran. A cancel before the run starts ends
+the task as cancelled. An accept moves the task to working. A working task completes when the run finishes or its wait times out. Its result is
 what the synchronous call would have returned. `wait`, `wait_timeout_ms`, and `wait_timeout_auto` apply as they do
 synchronously. The wait starts when the approved run starts. When the wait times out, the task completes with the
 timed-out result and the run id, and the run goes on. Resume it with `cg_wait` on that id. With `wait=false`, the task
@@ -1332,11 +1333,11 @@ interrupts a call that it waits on under `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUN
 question in a session that cannot show one. It sends none for `/clear`, for exit, or for a declined or dismissed form.
 
 cg keeps a finished task for an hour after a `tasks/get` fetched its terminal status. It drops the task when it next
-makes room after that hour. A task nobody fetched stays until the store needs its slot. The store holds 64 tasks. When
-it is full, cg drops finished tasks to make room. Fetched ones go first. Unfetched ones where nothing ran go next, and
-unfetched ones that carry a run result go last. A waiting or working task is never dropped. A dropped run is survivable,
-since a `tasks/get` for its id is answered from the run record, as after a restart. A dropped task where nothing ran has
-no record, so its id is unknown.
+makes room after that hour. A task nobody fetched stays until the store needs its slot. The store holds 64 tasks. A
+`cg_task_test` task counts toward that cap. When it is full, cg drops finished tasks to make room. Fetched ones go
+first. Unfetched ones where nothing ran go next, and unfetched ones that carry a run result go last. A waiting or
+working task is never dropped. A dropped run is survivable, since a `tasks/get` for its id is answered from the run
+record, as after a restart. A dropped task where nothing ran has no record, so its id is unknown.
 
 A restarted server knows no task. It answers `tasks/get` from the run record, or the pool manifest, that carries the
 task id. A finished run answers with its result. A run still going answers `working` until its stored wait ends. It then

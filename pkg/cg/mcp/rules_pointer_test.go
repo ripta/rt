@@ -51,7 +51,7 @@ func TestRefusalsPointAtRulesHelp(t *testing.T) {
 				g := newTestGate(t, test.Rules, false)
 				g.invocation = invocation
 
-				_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+				_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 					Command: test.Command,
 					Env:     test.Env,
 				})

@@ -73,15 +73,11 @@ func registerRun(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrigin, 
 	})
 }
 
-// handleRun gates and runs one command. A command that needs approval ends the call with input
-// requests and runs nothing. req is nil for callers that skip the protocol, which cannot prompt.
-func handleRun(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.CallToolRequest, origin runOrigin, in runInput) (*mcpsdk.CallToolResult, runOutput, error) {
-	return runWithTasks(ctx, reg, g, req, origin, nil, in)
-}
-
-// runWithTasks is handleRun for a server that can answer a call that needs approval with a task. A
-// request that does not list the tasks extension, a first round past Claude Code's key cap, and a full
-// task store all keep the input-request flow. A call that carries request state is a retry of that
+// runWithTasks gates and runs one command. A command that needs approval ends the call with input
+// requests and runs nothing. req is nil for callers that skip the protocol, which cannot prompt. A
+// server that can answer such a call with a task passes tasks. A request that does not list the
+// tasks extension, a first round past Claude Code's key cap, and a full task store all keep the
+// input-request flow. A call that carries request state is a retry of that
 // flow. The gate calls the offer hook only on a first call, so a retry never becomes a task.
 //
 // No lock of the gate, the session layer, or the rules file is held when the task is offered. The

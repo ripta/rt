@@ -68,12 +68,12 @@ func startCancelPool(t *testing.T, reg *runRegistry, job int, commands ...[]stri
 	t.Helper()
 
 	async := false
-	_, started, err := handleRunMany(context.Background(), reg, nil, nil, runOrigin{}, runManyInput{
+	_, started, err := runManyWithTasks(context.Background(), reg, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands: commands,
 		Wait:     &async,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !started.Started {
 		t.Fatalf("pool not started: %+v", started)

@@ -104,7 +104,7 @@ func TestRememberRefusesACredentialInTheSecondRound(t *testing.T) {
 			call := multiRound(testCall([]string{"echo", "hi", secretToken}))
 			pending := firstRound(t, g, call)
 
-			second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(test.Answer)}))
+			second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(test.Answer)}), nil)
 			if err != nil || second.Pending == nil {
 				t.Fatalf("retry = %+v, %v; want a second round", second, err)
 			}
@@ -129,9 +129,10 @@ func TestRememberRefusesACredentialInTheSecondRound(t *testing.T) {
 				t.Errorf("a rule was written:\n%s", file)
 			}
 
-			final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+			final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 				"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
-			}))
+			}), nil)
+
 			if err != nil || final.Pending != nil || final.Warning != "" {
 				t.Fatalf("a trim before the token = %+v, %v; want a clean run", final, err)
 			}
@@ -152,9 +153,10 @@ func TestCredentialAsFirstTokenOffersNoTrim(t *testing.T) {
 	call := multiRound(testCall([]string{"echo", "hi"}))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[" + secretToken + "]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -179,7 +181,7 @@ func TestCredentialAndWrapperRefusalsOfferOnlyEditsThatPassBoth(t *testing.T) {
 			answer["rule"] = strings.ReplaceAll(rule, "WRAP", w.Wrap)
 		}
 
-		second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(answer)}))
+		second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(answer)}), nil)
 		if err != nil || second.Pending == nil {
 			t.Fatalf("retry = %+v, %v; want a second round", second, err)
 		}
@@ -213,9 +215,10 @@ func TestMismatchOnAWrapperHeadFirstTokenOffersNoTrimOrBox(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[nice, hi]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -239,9 +242,10 @@ func TestMismatchNoteRedactsACredentialInTheCommand(t *testing.T) {
 	call := multiRound(testCall([]string{"echo", "hi", secretToken}))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -260,9 +264,10 @@ func TestUnparseableFieldWithABareTokenDoesNotEchoItsStart(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": secretToken}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -300,9 +305,10 @@ func TestUnparseableFieldDoesNotEchoACredential(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": secretHeader}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -398,7 +404,7 @@ func TestSecondRoundDescriptionNamesTheCredentialOnce(t *testing.T) {
 	call := multiRound(testCall([]string{"echo", "hi", secretToken}))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})}))
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})}), nil)
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}

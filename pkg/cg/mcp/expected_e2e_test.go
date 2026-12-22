@@ -56,9 +56,9 @@ func TestRunHistoryFoundThroughSymlinkedCwd(t *testing.T) {
 	dir, link, canonical := linkedCwd(t)
 	argv := []string{"echo", "e2e"}
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{Command: argv, Cwd: link})
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{Command: argv, Cwd: link})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
 		t.Fatalf("ExitCode = %v, want 0", out.ExitCode)
@@ -84,13 +84,13 @@ func TestRunHistoryFoundThroughSymlinkedCwd(t *testing.T) {
 		t.Errorf("exact = %+v, want one sample", exact)
 	}
 
-	_, out, err = handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err = runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:         argv,
 		Cwd:             link,
 		WaitTimeoutAuto: true,
 	})
 	if err != nil {
-		t.Fatalf("handleRun auto: %v", err)
+		t.Fatalf("runWithTasks auto: %v", err)
 	}
 	if out.WaitTimeoutMsUsed != defaultWaitTimeoutMs {
 		t.Errorf("WaitTimeoutMsUsed = %d, want the floor %d", out.WaitTimeoutMsUsed, defaultWaitTimeoutMs)
@@ -116,9 +116,9 @@ func TestRunManyHistoryMatchesManifestShape(t *testing.T) {
 		t.Fatalf("parallelism = %d, want it clamped to the 4 runs", parallelism)
 	}
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, in)
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, in)
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if out.TimedOut {
 		t.Fatalf("TimedOut = true, want a finished pool")
@@ -176,14 +176,14 @@ func TestRunManyTimeoutEstimateIgnoresOwnMembers(t *testing.T) {
 		{ID: "MEMBR2", Argv: slow, Cwd: dir, Day: 0, DurationMs: 20, Parallelism: 2},
 	})
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:      [][]string{fast, slow},
 		Parallelism:   2,
 		Cwd:           dir,
 		WaitTimeoutMs: 1000,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Fatalf("TimedOut = false, want the slow member still running")

@@ -99,9 +99,9 @@ func TestWrappedInnerCommandRunsPinnedFile(t *testing.T) {
 			g := newTestGate(t, test.Rules(w), false)
 
 			typed := []string{"wrap", "tool"}
-			_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: typed})
+			_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: typed})
 			if err != nil {
-				t.Fatalf("handleRun: %v", err)
+				t.Fatalf("runWithTasks: %v", err)
 			}
 			if got := strings.TrimSpace(out.StdoutExcerpt); got != test.Want {
 				t.Errorf("inner program printed %q, want %q (stderr %q)", got, test.Want, out.StderrExcerpt)
@@ -142,9 +142,9 @@ func TestWrappedLinkedInterpreterKeepsItsLink(t *testing.T) {
 
 	g := newTestGate(t, w.rules("  - prefix: ["+link+"]\n"), false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{"wrap", link}})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{"wrap", link}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if got := strings.TrimSpace(out.StdoutExcerpt); got != link {
 		t.Errorf("inner command ran as %q, want the venv interpreter %q (stderr %q)", got, link, out.StderrExcerpt)
@@ -155,9 +155,9 @@ func TestWrappedInnerCommandRunsPinnedFileInPool(t *testing.T) {
 	w := newWrapperEnv(t)
 	g := newTestGate(t, w.rules("  - prefix: ["+w.Tool+"]\n"), false)
 
-	_, out, err := handleRunMany(context.Background(), nil, g, nil, runOrigin{}, runManyInput{Commands: [][]string{{"wrap", "tool"}}})
+	_, out, err := runManyWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runManyInput{Commands: [][]string{{"wrap", "tool"}}})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if len(out.Runs) != 1 || out.Runs[0].RunID == "" {
 		t.Fatalf("pool runs = %+v, want one run with an id", out.Runs)
@@ -176,7 +176,7 @@ func TestGatePinsOnlyInnerLayersOfTheDecidingChain(t *testing.T) {
 	w := newWrapperEnv(t)
 	g := newTestGate(t, w.rules("  - prefix: ["+w.Tool+"]\n"), false)
 
-	outcome, err := g.check(testCall([]string{"wrap", "tool"}, []string{"wrap", "wrap", "tool"}))
+	outcome, err := g.checkOffering(testCall([]string{"wrap", "tool"}, []string{"wrap", "wrap", "tool"}), nil)
 	if err != nil {
 		t.Fatalf("check: %v", err)
 	}
@@ -198,7 +198,7 @@ func TestApprovalFormCommandAllowedBetweenTheCalls(t *testing.T) {
 	g := newTestGate(t, w.rules(), false)
 
 	call := testCall([]string{"wrap", "tool", "x"}, []string{"tool", "x"})
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -210,7 +210,7 @@ func TestApprovalFormCommandAllowedBetweenTheCalls(t *testing.T) {
 		t.Fatalf("adding the allow rule: %v", err)
 	}
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": decline()}))
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": decline()}), nil)
 	if want := "command was declined at the approval prompt\n  tool x"; err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("retry error = %v, want it to contain %q", err, want)
 	}
@@ -228,7 +228,7 @@ func wrappedRound(t *testing.T, w wrapperEnv, rules string, argv []string) (*gat
 	g := newTestGateAt(t, root, rules, false)
 
 	call := testCall(argv)
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
@@ -304,7 +304,7 @@ func TestWrappedCommandApprovalRound(t *testing.T) {
 			}
 
 			answers := mcpsdk.InputResponseMap{"approval-1": accept(test.Content)}
-			second, err := g.check(retryCall(call, pending, answers))
+			second, err := g.checkOffering(retryCall(call, pending, answers), nil)
 			if err != nil {
 				t.Fatalf("retry: %v", err)
 			}
@@ -353,7 +353,7 @@ func TestWrapperProgramPromptSuggestsExactRule(t *testing.T) {
 	}
 
 	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})}
-	second, err := g.check(retryCall(call, pending, answers))
+	second, err := g.checkOffering(retryCall(call, pending, answers), nil)
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -372,12 +372,12 @@ func TestWrapperProgramPromptSuggestsExactRule(t *testing.T) {
 		t.Errorf("remember must write neither a prefix rule for the wrapper nor a wrapper rule:\n%s", written)
 	}
 
-	again, err := g.check(testCall(argv))
+	again, err := g.checkOffering(testCall(argv), nil)
 	if err != nil || again.Pending != nil {
 		t.Errorf("the remembered exact rule should allow the command now: pending=%v err=%v", again.Pending != nil, err)
 	}
 
-	other, err := g.check(testCall([]string{"wrap", "-n", "10", "tool", "more"}))
+	other, err := g.checkOffering(testCall([]string{"wrap", "-n", "10", "tool", "more"}), nil)
 	if err != nil || other.Pending == nil {
 		t.Errorf("a longer command should still prompt: pending=%v err=%v", other.Pending != nil, err)
 	}
@@ -401,7 +401,7 @@ func TestRememberDoesNotWriteALeadingDashRule(t *testing.T) {
 	g, call, pending, root := wrappedRound(t, w, w.rules(), []string{"wrap", "tool"})
 
 	answers := mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[-n]"})}
-	second, err := g.check(retryCall(call, pending, answers))
+	second, err := g.checkOffering(retryCall(call, pending, answers), nil)
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -426,7 +426,7 @@ func TestInnerResolutionChangeBetweenCallsRefuses(t *testing.T) {
 
 	retry := retryCall(testCall(argv), pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberProject})})
 
-	_, err := g.check(retry)
+	_, err := g.checkOffering(retry, nil)
 	if err == nil || !strings.Contains(err.Error(), "inner command `tool` now resolves to a different executable") {
 		t.Fatalf("retry error = %v, want a refusal naming the inner command", err)
 	}
@@ -436,7 +436,7 @@ func TestWrappedPromptsShareFormsWithTheUnwrappedCommand(t *testing.T) {
 	w := newWrapperEnv(t)
 	g := newTestGate(t, w.rules(), false)
 
-	first, err := g.check(testCall([]string{"wrap", "tool", "a"}, []string{"tool", "a"}))
+	first, err := g.checkOffering(testCall([]string{"wrap", "tool", "a"}, []string{"tool", "a"}), nil)
 	if err != nil {
 		t.Fatalf("first call: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestWrappedRefusalsNameTheLayerAndRule(t *testing.T) {
 	t.Run("a deny on the inner command", func(t *testing.T) {
 		g := newTestGate(t, w.rules("")+"deny:\n  - prefix: [tool]\n", false)
 
-		_, err := g.check(testCall([]string{"wrap", "tool", "x"}))
+		_, err := g.checkOffering(testCall([]string{"wrap", "tool", "x"}), nil)
 		if err == nil || !strings.Contains(err.Error(), "the inner command `tool x` matches the deny rule prefix [tool]") {
 			t.Errorf("err = %v, want it to name the inner command and the deny rule", err)
 		}
@@ -491,7 +491,7 @@ func TestWrappedRefusalsNameTheLayerAndRule(t *testing.T) {
 		call := testCall([]string{"wrap", "tool"})
 		call.Env = map[string]string{"LD_PRELOAD": "/x"}
 
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		if err == nil || !strings.Contains(err.Error(), "wrapper ["+w.Wrap+"]") || !strings.Contains(err.Error(), "LD_PRELOAD") {
 			t.Errorf("err = %v, want it to name the wrapper rule and the variable", err)
 		}
@@ -504,7 +504,7 @@ func TestWrappedRefusalsNameTheLayerAndRule(t *testing.T) {
 		call := testCall([]string{"wrap", "tool"})
 		call.Env = map[string]string{"LD_PRELOAD": "/x"}
 
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		if err == nil || !strings.Contains(err.Error(), "the inner command `tool`") {
 			t.Errorf("err = %v, want it to name the inner command", err)
 		}

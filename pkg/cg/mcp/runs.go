@@ -19,7 +19,7 @@ const (
 // cg_cancel signals only pids held here. The pid comes from the supervisor's
 // status pipe, so no file under the capture root can redirect a signal.
 //
-// Entries are added by handleRun and handleRunMany once the supervisor acks,
+// Entries are added by runWithTasks and runManyWithTasks once the supervisor acks,
 // and removed by a janitor goroutine when the Done channel closes, so the map
 // size tracks the in-flight set.
 type runRegistry struct {

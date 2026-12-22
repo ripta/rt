@@ -86,7 +86,7 @@ func TestRunManyBoundsReject(t *testing.T) {
 
 	for _, test := range runManyBoundsTests {
 		t.Run(test.Name, func(t *testing.T) {
-			_, _, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, test.In)
+			_, _, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, test.In)
 			if err == nil {
 				t.Fatalf("expected validation error, got nil")
 			}
@@ -121,13 +121,13 @@ func assertCaptureRootEmpty(t *testing.T) {
 func TestRunManyParallelismClampsToPoolSize(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:    [][]string{{"echo", "clamp"}},
 		Repeat:      2,
 		Parallelism: 32,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 
 	m, err := model.ReadPoolManifest(filepath.Join(model.CaptureRoot(), out.ID))
@@ -143,7 +143,7 @@ func TestRunManyGateDenialSpawnsNothing(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\ndeny:\n  - prefix: [rm]\n", false)
-	_, _, err := handleRunMany(context.Background(), nil, g, nil, runOrigin{}, runManyInput{
+	_, _, err := runManyWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runManyInput{
 		Commands: [][]string{{"echo", "hi"}, {"rm", "-rf", "x"}},
 	})
 	if err == nil {
@@ -159,14 +159,14 @@ func TestRunManyGateDenialSpawnsNothing(t *testing.T) {
 func TestRunManySyncSummary(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands: [][]string{
 			{"echo", "fine"},
 			{"sh", "-c", "echo boom >&2; exit 3"},
 		},
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 
 	if out.ID == "" {
@@ -208,13 +208,13 @@ func TestRunManyExcerptBudget(t *testing.T) {
 	// Each failure's stdout tail alone covers the whole pool-wide budget, so
 	// the first record spends it and the second carries the omitted marker.
 	excerpt := maxExcerptBytes
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:     [][]string{{"sh", "-c", "head -c 20000 /dev/zero; exit 1"}},
 		Repeat:       2,
 		ExcerptBytes: &excerpt,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if len(out.Runs) != 2 {
 		t.Fatalf("len(Runs) = %d, want 2", len(out.Runs))
@@ -238,12 +238,12 @@ func TestRunManyExcerptDisabled(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	zero := 0
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:     [][]string{{"sh", "-c", "echo boom; exit 1"}},
 		ExcerptBytes: &zero,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if len(out.Runs) != 1 {
 		t.Fatalf("len(Runs) = %d, want 1", len(out.Runs))
@@ -256,12 +256,12 @@ func TestRunManyExcerptDisabled(t *testing.T) {
 func TestRunManyTimeoutPartialSummary(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:      [][]string{{"sleep", "1"}},
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Errorf("TimedOut = false, want true")
@@ -294,12 +294,12 @@ func TestRunManyAsyncThenWait(t *testing.T) {
 
 	reg := newRunRegistry()
 	async := false
-	_, started, err := handleRunMany(context.Background(), reg, nil, nil, runOrigin{}, runManyInput{
+	_, started, err := runManyWithTasks(context.Background(), reg, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands: [][]string{{"echo", "round-trip"}},
 		Wait:     &async,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !started.Started {
 		t.Fatalf("pool not started: %+v", started)
@@ -379,11 +379,11 @@ func TestRunManyThroughMCPLayer(t *testing.T) {
 func TestHandleRunManyThreadsSessionID(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{SessionID: "SESS"}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{SessionID: "SESS"}, nil, runManyInput{
 		Commands: [][]string{{"echo", "one"}, {"echo", "two"}},
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 
 	m, err := model.ReadPoolManifest(filepath.Join(model.CaptureRoot(), out.ID))

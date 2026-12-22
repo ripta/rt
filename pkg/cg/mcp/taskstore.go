@@ -23,6 +23,9 @@ import (
 // A held pool result is larger, since it lists every command. A test builds the worst case, 500
 // commands of 1 KiB with both excerpts at 16 KiB. It measures about 330 KB, so 64 held results stay
 // near 21 MB.
+//
+// The probe's tasks count toward the cap too. create accepts a working task for the probe only, since
+// every approval task starts waiting on a form.
 const maxTasks = 64
 
 // taskRetention is how long a task stays after a client fetched its terminal status. A task nobody
@@ -424,10 +427,10 @@ func (r *taskRecord) finish(out taskOutcome, at time.Time) bool {
 	return true
 }
 
-// Finish ends a task that is working, as the goroutine that ran its command does. It reports whether
+// finishWorking ends a task that is working, as the goroutine that ran its command does. It reports whether
 // this call ended the task. It refuses a task that is waiting, so it cannot skip a form, and a task
 // that already ended keeps its status and result.
-func (r *taskRecord) Finish(out taskOutcome) bool {
+func (r *taskRecord) finishWorking(out taskOutcome) bool {
 	now := r.store.now()
 
 	r.mu.Lock()
@@ -496,7 +499,7 @@ func (r *taskRecord) apply(now time.Time, step taskStep) string {
 		r.updatedAt = now
 
 		if step.Work != nil {
-			go step.Work(r.Finish)
+			go step.Work(r.finishWorking)
 		}
 
 		return "working"

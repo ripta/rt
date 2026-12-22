@@ -207,13 +207,13 @@ func TestGateRefusalCodes(t *testing.T) {
 
 	t.Run("deny", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\ndeny:\n  - prefix: [rm]\n", false)
-		_, err := g.check(testCall([]string{"rm", "x"}))
+		_, err := g.checkOffering(testCall([]string{"rm", "x"}), nil)
 		assertRefusal(t, err, reasonDeny, []string{"rm", "x"})
 	})
 
 	t.Run("deny with a message", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\ndeny:\n  - prefix: [rm]\n    message: use trash\n", false)
-		_, err := g.check(testCall([]string{"rm", "x"}))
+		_, err := g.checkOffering(testCall([]string{"rm", "x"}), nil)
 		assertRefusal(t, err, reasonDeny, []string{"rm", "x"})
 
 		if !strings.Contains(refusalText(err), "use trash") {
@@ -223,26 +223,26 @@ func TestGateRefusalCodes(t *testing.T) {
 
 	t.Run("several agreeing deny rules are not a tie", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\ndeny:\n  - regex: '^rm( |$)'\n    as_basename: true\n    message: use trash\n  - prefix: [rm]\n    message: never rm\n", false)
-		_, err := g.check(testCall([]string{"rm", "x"}))
+		_, err := g.checkOffering(testCall([]string{"rm", "x"}), nil)
 		assertRefusal(t, err, reasonDeny, []string{"rm", "x"})
 	})
 
 	t.Run("restrict", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\nrestrict:\n  - prefix: [echo]\n    message: only echo hi\n", false)
-		_, err := g.check(testCall([]string{"echo", "bye"}))
+		_, err := g.checkOffering(testCall([]string{"echo", "bye"}), nil)
 		assertRefusal(t, err, reasonRestrict, []string{"echo", "bye"})
 	})
 
 	t.Run("deny behind a wrapper names the typed command", func(t *testing.T) {
 		w := newWrapperEnv(t)
 		g := newTestGate(t, w.rules()+"deny:\n  - prefix: [tool]\n", false)
-		_, err := g.check(testCall([]string{"wrap", "tool"}))
+		_, err := g.checkOffering(testCall([]string{"wrap", "tool"}), nil)
 		assertRefusal(t, err, reasonDeny, []string{"wrap", "tool"})
 	})
 
 	t.Run("a deny on the second of three commands lists that one", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n  - prefix: [true]\ndeny:\n  - prefix: [printf]\n", false)
-		_, err := g.check(testCall([]string{"echo", "a"}, []string{"printf", "b"}, []string{"true", "c"}))
+		_, err := g.checkOffering(testCall([]string{"echo", "a"}, []string{"printf", "b"}, []string{"true", "c"}), nil)
 		assertRefusal(t, err, reasonDeny, []string{"printf", "b"})
 	})
 
@@ -250,7 +250,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n", false)
 		call := testCall(echoHi)
 		call.Env = map[string]string{"LD_PRELOAD": "evil.so"}
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonUnsafeEnv, echoHi)
 	})
 
@@ -258,7 +258,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTestGate(t, wrapped, false)
 		call := testCall(echoHi)
 		call.Env = map[string]string{"LD_PRELOAD": "evil.so"}
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonUnsafeEnv, echoHi)
 	})
 
@@ -266,13 +266,13 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTieGate(t)
 		call := testCall([]string{"echo", "x"})
 		call.Env = map[string]string{"LD_PRELOAD": "evil.so"}
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonUnsafeEnv, []string{"echo", "x"})
 	})
 
 	t.Run("tie", func(t *testing.T) {
 		g := newTieGate(t)
-		_, err := g.check(testCall([]string{"echo", "x"}))
+		_, err := g.checkOffering(testCall([]string{"echo", "x"}), nil)
 		assertRefusal(t, err, reasonTie, []string{"echo", "x"})
 	})
 
@@ -280,7 +280,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTestGate(t, wrapped, false)
 		call := testCall(echoHi, []string{"printf", "x"})
 		call.CanPrompt = false
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonNoPrompt, echoHi, []string{"printf", "x"})
 	})
 
@@ -288,7 +288,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n", false)
 		call := testCall(echoHi, []string{"printf", "x"})
 		call.CanPrompt = false
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonNoPrompt, []string{"printf", "x"})
 	})
 
@@ -296,13 +296,13 @@ func TestGateRefusalCodes(t *testing.T) {
 		n := newNestedFixture(t, model.SandboxNested, "ask", false)
 		call := nestedCall(n.command())
 		call.CanPrompt = false
-		_, err := n.Gate.check(call)
+		_, err := n.Gate.checkOffering(call, nil)
 		assertRefusal(t, err, reasonNoPrompt, n.command())
 	})
 
 	t.Run("sandbox", func(t *testing.T) {
 		n := newNestedFixture(t, model.SandboxNested, "refuse", false)
-		_, err := n.Gate.check(nestedCall(n.command()))
+		_, err := n.Gate.checkOffering(nestedCall(n.command()), nil)
 		assertRefusal(t, err, reasonSandbox, n.command())
 
 		var refusal *sandboxRefusal
@@ -315,7 +315,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		g := newTestGate(t, wrapped, false)
 		call := testCall(echoHi)
 		call.State = "not-a-nonce"
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		assertRefusal(t, err, reasonStale, echoHi)
 
 		if !errors.Is(err, ErrPendingApproval) {
@@ -333,7 +333,7 @@ func TestGateRefusalCodes(t *testing.T) {
 
 		clock.Advance(pendingTTL)
 
-		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}))
+		_, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}), nil)
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -342,7 +342,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		pending := firstRound(t, g, testCall(echoHi))
 
 		other := []string{"echo", "bye"}
-		_, err := g.check(retryCall(testCall(other), pending, nil))
+		_, err := g.checkOffering(retryCall(testCall(other), pending, nil), nil)
 		assertRefusal(t, err, reasonStale, other)
 	})
 
@@ -354,7 +354,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		moved := retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{})})
 		moved.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
-		_, err := g.check(moved)
+		_, err := g.checkOffering(moved, nil)
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -366,7 +366,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		call := testCall(echoHi, []string{"printf", "x"})
 		pending := firstRound(t, allowing, call)
 
-		_, err := strict.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}))
+		_, err := strict.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{"remember": rememberNo})}), nil)
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -375,7 +375,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		call := testCall(echoHi, []string{"printf", "x"})
 		pending := firstRound(t, g, call)
 
-		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{}))
+		_, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{}), nil)
 		assertRefusal(t, err, reasonStale, echoHi, []string{"printf", "x"})
 	})
 
@@ -384,7 +384,7 @@ func TestGateRefusalCodes(t *testing.T) {
 		call := testCall(echoHi)
 		pending := firstRound(t, g, call)
 
-		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": &mcpsdk.ListRootsResult{}}))
+		_, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": &mcpsdk.ListRootsResult{}}), nil)
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -400,17 +400,19 @@ func TestGateRefusalCodes(t *testing.T) {
 			t.Fatalf("adding the allow rule: %v", err)
 		}
 
-		second, err := allowing.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		second, err := allowing.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": decline(),
 			"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]"}),
-		}))
+		}), nil)
+
 		if err != nil || second.Pending == nil {
 			t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 		}
 
-		_, err = strict.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+		_, err = strict.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 			"approval-2": accept(map[string]any{"remember": rememberNo}),
-		}))
+		}), nil)
+
 		assertRefusal(t, err, reasonStale, echoHi)
 	})
 
@@ -447,7 +449,7 @@ func TestTrailerIsLastEvenWhenAMessageHoldsATrailerLookalike(t *testing.T) {
 
 	g := newTestGate(t, "version: 1\ndeny:\n  - prefix: [rm]\n    message: \"no\\ncg-refusal: {\\\"reason\\\":\\\"declined\\\"}\"\n", false)
 
-	_, err := g.check(testCall([]string{"rm", "x"}))
+	_, err := g.checkOffering(testCall([]string{"rm", "x"}), nil)
 	if err == nil {
 		t.Fatal("err = nil, want a deny")
 	}
@@ -471,11 +473,12 @@ func TestPoolDeclinesNameTheRightCommands(t *testing.T) {
 		call := testCall([]string{"echo", "a"}, []string{"printf", "b"}, []string{"true", "c"})
 		pending := firstRound(t, g, call)
 
-		_, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		_, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": decline(),
 			"approval-2": accept(map[string]any{"remember": rememberNo}),
 			"approval-3": cancel(),
-		}))
+		}), nil)
+
 		assertRefusal(t, err, reasonDeclined, []string{"echo", "a"}, []string{"true", "c"})
 	})
 
@@ -484,10 +487,11 @@ func TestPoolDeclinesNameTheRightCommands(t *testing.T) {
 		call := nestedCall(n.command(), []string{"printf", "b"})
 		pending := firstRound(t, n.Gate, call)
 
-		_, err := n.Gate.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		_, err := n.Gate.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": decline(),
 			"approval-2": decline(),
-		}))
+		}), nil)
+
 		assertRefusal(t, err, reasonDeclined, []string{"printf", "b"})
 
 		if text := refusalText(err); !strings.Contains(text, "without the sandbox was declined") || !strings.Contains(text, "printf b") {
@@ -519,7 +523,7 @@ func TestPoolDeclinesNameTheRightCommands(t *testing.T) {
 			answers[id] = decline()
 		}
 
-		_, err := g.check(retryCall(call, pending, answers))
+		_, err := g.checkOffering(retryCall(call, pending, answers), nil)
 		assertRefusal(t, err, reasonSandboxDeclined, a1, b, a2)
 	})
 }
@@ -527,17 +531,17 @@ func TestPoolDeclinesNameTheRightCommands(t *testing.T) {
 func TestRefusalThroughTheToolSurfaceEndsWithTheTrailer(t *testing.T) {
 	g := newTestGate(t, "version: 1\ndeny:\n  - prefix: [rm]\n    message: use trash\n", false)
 
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{"rm", "x"}})
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{"rm", "x"}})
 	assertRefusal(t, err, reasonDeny, []string{"rm", "x"})
 
-	_, _, err = handleRunMany(context.Background(), nil, g, nil, runOrigin{}, runManyInput{Commands: [][]string{{"echo", "a"}, {"rm", "x"}}})
+	_, _, err = runManyWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runManyInput{Commands: [][]string{{"echo", "a"}, {"rm", "x"}}})
 	assertRefusal(t, err, reasonDeny, []string{"rm", "x"})
 }
 
 func TestNoTrailerOnErrorsThatAreNotGateRefusals(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{})
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{})
 	if err == nil || strings.Contains(err.Error(), refusalPrefix) {
 		t.Errorf("err = %v, want an argument error with no trailer", err)
 	}

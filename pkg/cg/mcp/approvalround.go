@@ -1162,3 +1162,11 @@ func declinedError(tool string, declined [][]string, pool bool, left [][]string,
 
 	return errors.New(b.String())
 }
+
+// uniqueSorted returns the indexes in order, each once.
+func uniqueSorted(idx []int) []int {
+	out := slices.Clone(idx)
+	slices.Sort(out)
+
+	return slices.Compact(out)
+}

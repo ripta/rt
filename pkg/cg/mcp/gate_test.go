@@ -67,11 +67,11 @@ func TestGateAllowRuns(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n", false)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
 		t.Errorf("ExitCode = %v, want 0", out.ExitCode)
@@ -82,7 +82,7 @@ func TestGateDenyRefusesWithMessage(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\ndeny:\n  - prefix: [rm, -rf]\n    message: delete specific paths instead\n", false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"rm", "-rf", "x"},
 	})
 	if err == nil {
@@ -99,7 +99,7 @@ func TestGateEqualDenyRulesAreAllNamed(t *testing.T) {
 	rules := "version: 1\ndeny:\n  - regex: '^rm( |$)'\n    as_basename: true\n    message: use trash\n  - prefix: [rm]\n    message: never rm\n"
 	g := newTestGate(t, rules, false)
 
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{"rm", "x"}})
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{"rm", "x"}})
 	if err == nil {
 		t.Fatalf("expected refusal for denied command")
 	}
@@ -148,7 +148,7 @@ func TestGateRestrictRefusesWithMessage(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\nrestrict:\n  - prefix: [echo]\n    message: only echo hi is permitted here\n", false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "bye"},
 	})
 	if err == nil {
@@ -168,17 +168,17 @@ func TestGateRestrictAllowCarvesOut(t *testing.T) {
 	// allow carves echo hi out of the echo restrict scope; echo bye stays refused.
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo, hi]\nrestrict:\n  - prefix: [echo]\n", false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun(echo hi): %v", err)
+		t.Fatalf("runWithTasks(echo hi): %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
 		t.Errorf("echo hi ExitCode = %v, want 0", out.ExitCode)
 	}
 
-	_, _, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "bye"},
 	})
 	if err == nil {
@@ -193,7 +193,7 @@ func TestGateBuiltinDenyRefuses(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\n", false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"sh", "-c", "echo hi"},
 	})
 	if err == nil {
@@ -206,11 +206,11 @@ func TestGateBlindlyAllowBypass(t *testing.T) {
 
 	// sh is in the built-in deny set; --blindly-allow runs it anyway.
 	g := newTestGate(t, "version: 1\n", true)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"sh", "-c", "echo bypassed"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.Contains(out.StdoutExcerpt, "bypassed") {
 		t.Errorf("StdoutExcerpt = %q, want to contain %q", out.StdoutExcerpt, "bypassed")
@@ -221,7 +221,7 @@ func TestGateFailsClosedOnUnmatched(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\n", false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 	})
 	if err == nil {
@@ -236,7 +236,7 @@ func TestGateEnvGateRefuses(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n", false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 		Env:     map[string]string{"LD_PRELOAD": "evil.so"},
 	})
@@ -252,12 +252,12 @@ func TestGateEnvGatePermitted(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [echo]\n    permit_unsafe_envs: [PATH]\n", false)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 		Env:     map[string]string{"PATH": os.Getenv("PATH")},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
 		t.Errorf("ExitCode = %v, want 0", out.ExitCode)
@@ -269,12 +269,12 @@ func TestGateAllowAllPassesEnv(t *testing.T) {
 
 	// allow-all short-circuits to run and does not apply the env gate.
 	g := newTestGate(t, "version: 1\nmode: allow-all\n", false)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 		Env:     map[string]string{"PATH": os.Getenv("PATH")},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 {
 		t.Errorf("ExitCode = %v, want 0", out.ExitCode)
@@ -298,11 +298,11 @@ func TestGateSymlinkCanonicalAllow(t *testing.T) {
 
 	yaml := "version: 1\nallow:\n  - prefix: ['" + canonicalPath(t, real) + "']\n"
 	g := newTestGate(t, yaml, false)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{link},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.Contains(out.StdoutExcerpt, "ran-real") {
 		t.Errorf("StdoutExcerpt = %q, want it to contain %q", out.StdoutExcerpt, "ran-real")
@@ -326,7 +326,7 @@ func TestGateSymlinkCanonicalDeny(t *testing.T) {
 	denyDir := regexp.QuoteMeta(canonicalPath(t, realDir))
 	yaml := "version: 1\ndeny:\n  - regex: '^" + denyDir + "/'\n    message: no executables from that directory\n"
 	g := newTestGate(t, yaml, false)
-	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{link},
 	})
 	if err == nil {
@@ -352,12 +352,12 @@ func TestGateEnvPathDoesNotRedirectExec(t *testing.T) {
 	t.Setenv("PATH", serverDir)
 
 	g := newTestGate(t, "version: 1\nallow:\n  - prefix: [tool]\n    permit_unsafe_envs: [PATH]\n", false)
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"tool"},
 		Env:     map[string]string{"PATH": evilDir},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.Contains(out.StdoutExcerpt, "server") {
 		t.Errorf("StdoutExcerpt = %q, want the server-PATH copy to run", out.StdoutExcerpt)
@@ -386,17 +386,17 @@ func TestGateMultiplexerShimAllow(t *testing.T) {
 	yaml := "version: 1\nallow:\n  - prefix: ['" + filepath.Join(binDir, "cargo") + "', fmt]\n"
 	g := newTestGate(t, yaml, false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"cargo", "fmt"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun(cargo fmt): %v", err)
+		t.Fatalf("runWithTasks(cargo fmt): %v", err)
 	}
 	if !strings.Contains(out.StdoutExcerpt, "proxied") {
 		t.Errorf("StdoutExcerpt = %q, want the shim target to run", out.StdoutExcerpt)
 	}
 
-	_, _, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, _, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{"rustc", "fmt"},
 	})
 	if err == nil {

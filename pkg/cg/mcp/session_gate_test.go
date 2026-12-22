@@ -36,7 +36,7 @@ func decisionOf(t *testing.T, g *gate, argv ...string) (gateOutcome, error) {
 	call := testCall(argv)
 	call.CanPrompt = false
 
-	return g.check(call)
+	return g.checkOffering(call, nil)
 }
 
 func TestSessionRuleRunsAndStopsInAnotherSession(t *testing.T) {
@@ -159,7 +159,7 @@ func TestSessionRuleMatchesAnInnerCommandAfterAPeel(t *testing.T) {
 
 	rememberFor(t, g, approve.KindPrefix, "tool")
 
-	out, err := g.check(testCall([]string{"wrap", "tool", "x"}))
+	out, err := g.checkOffering(testCall([]string{"wrap", "tool", "x"}), nil)
 	if err != nil || out.Pending != nil {
 		t.Fatalf("check = %+v, %v; want the call to run", out, err)
 	}
@@ -239,7 +239,7 @@ func TestDroppedSessionRuleMidCallIsStale(t *testing.T) {
 
 	call := testCall([]string{"echo", "hi"}, []string{"date"})
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want a form for echo", first, err)
 	}
@@ -252,7 +252,7 @@ func TestDroppedSessionRuleMidCallIsStale(t *testing.T) {
 	// The retry reads the marker twice: once to decide, once to judge again after the answers.
 	m.then("A", "B")
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}))
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}), nil)
 	if err == nil || !strings.Contains(err.Error(), "date") || !strings.Contains(err.Error(), "no longer allowed") {
 		t.Fatalf("retry error = %v, want date refused as stale", err)
 	}
@@ -267,7 +267,7 @@ func TestFormApprovedCommandRunsAfterTheSessionEnds(t *testing.T) {
 
 	call := testCall([]string{"echo", "hi"})
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v", first, err)
 	}
@@ -279,7 +279,7 @@ func TestFormApprovedCommandRunsAfterTheSessionEnds(t *testing.T) {
 
 	m.then("A", "B")
 
-	out, err := g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}))
+	out, err := g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{id: accept(map[string]any{"remember": rememberNo})}), nil)
 	if err != nil || out.Pending != nil {
 		t.Errorf("retry = %+v, %v; want the approved command to run", out, err)
 	}
@@ -291,7 +291,7 @@ func TestRequestStampsTheSessionEpoch(t *testing.T) {
 	g.session.clear()
 	g.session.clear()
 
-	first, err := g.check(testCall([]string{"echo", "hi"}))
+	first, err := g.checkOffering(testCall([]string{"echo", "hi"}), nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v", first, err)
 	}
@@ -362,7 +362,7 @@ func TestSessionChainTieKeepsTheSandbox(t *testing.T) {
 
 	rememberFor(t, g, approve.KindPrefix, "tool")
 
-	out, err := g.check(testCall([]string{"wrap", "tool", "x"}))
+	out, err := g.checkOffering(testCall([]string{"wrap", "tool", "x"}), nil)
 	if err != nil || out.Pending != nil || out.sandboxAt(0) == nil || out.sandboxAt(0).Name != "go" {
 		t.Errorf("out = %+v, %v; want to run under sandbox go", out, err)
 	}

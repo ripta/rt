@@ -14,11 +14,11 @@ import (
 func TestHandleRunSyncSuccess(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "hi"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ID == "" {
 		t.Errorf("ID empty")
@@ -49,11 +49,11 @@ func TestHandleRunSyncSuccess(t *testing.T) {
 func TestHandleRunNonZeroExit(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"sh", "-c", "exit 7"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 7 {
 		t.Errorf("ExitCode = %v, want 7", out.ExitCode)
@@ -64,12 +64,12 @@ func TestHandleRunAsync(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
 	wait := false
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "async"},
 		Wait:    &wait,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !out.Started {
 		t.Errorf("Started = false, want true")
@@ -96,12 +96,12 @@ func TestHandleRunAsync(t *testing.T) {
 func TestHandleRunTimeout(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:       []string{"sh", "-c", "echo partial; sleep 2"},
 		WaitTimeoutMs: 200,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Errorf("TimedOut = false, want true")
@@ -120,12 +120,12 @@ func TestHandleRunTimeout(t *testing.T) {
 func TestHandleRunExcerptTruncated(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:      []string{"sh", "-c", "printf 'abcdefghijklmnop'"},
 		ExcerptBytes: 4,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.StdoutExcerpt != "abcd" {
 		t.Errorf("StdoutExcerpt = %q, want %q", out.StdoutExcerpt, "abcd")
@@ -138,12 +138,12 @@ func TestHandleRunExcerptTruncated(t *testing.T) {
 func TestHandleRunExcerptClamped(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:      []string{"echo", "ok"},
 		ExcerptBytes: 1 << 24, // 16 MB, way over the cap
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.StdoutExcerpt != "ok\n" {
 		t.Errorf("StdoutExcerpt = %q, want %q", out.StdoutExcerpt, "ok\n")
@@ -153,7 +153,7 @@ func TestHandleRunExcerptClamped(t *testing.T) {
 func TestHandleRunEmptyCommand(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, _, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{})
+	_, _, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{})
 	if err == nil {
 		t.Fatalf("expected error for empty command, got nil")
 	}
@@ -162,11 +162,11 @@ func TestHandleRunEmptyCommand(t *testing.T) {
 func TestHandleRunStartError(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"this-binary-does-not-exist-zzzz"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: unexpected MCP error: %v", err)
+		t.Fatalf("runWithTasks: unexpected MCP error: %v", err)
 	}
 	if out.ID == "" {
 		t.Error("expected non-empty ID for failed run")
@@ -182,7 +182,7 @@ func TestHandleRunContextCancelled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	_, _, err := handleRun(ctx, nil, nil, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(ctx, nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:       []string{"sh", "-c", "sleep 2"},
 		WaitTimeoutMs: 5000,
 	})
@@ -194,12 +194,12 @@ func TestHandleRunContextCancelled(t *testing.T) {
 func TestHandleRunTailOnNonZeroExit(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:      []string{"sh", "-c", "printf 'HEAD123456TAIL'; exit 5"},
 		ExcerptBytes: 4,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExcerptFrom != excerptFromTail {
 		t.Errorf("ExcerptFrom = %q, want %q", out.ExcerptFrom, excerptFromTail)
@@ -215,13 +215,13 @@ func TestHandleRunTailOnNonZeroExit(t *testing.T) {
 func TestHandleRunHeadOverrideOnFailure(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:      []string{"sh", "-c", "printf 'HEAD123456TAIL'; exit 5"},
 		ExcerptBytes: 4,
 		ExcerptFrom:  excerptFromHead,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExcerptFrom != excerptFromHead {
 		t.Errorf("ExcerptFrom = %q, want %q", out.ExcerptFrom, excerptFromHead)
@@ -234,13 +234,13 @@ func TestHandleRunHeadOverrideOnFailure(t *testing.T) {
 func TestHandleRunTailOverrideOnSuccess(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:      []string{"sh", "-c", "printf 'HEAD123456TAIL'"},
 		ExcerptBytes: 4,
 		ExcerptFrom:  excerptFromTail,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExcerptFrom != excerptFromTail {
 		t.Errorf("ExcerptFrom = %q, want %q", out.ExcerptFrom, excerptFromTail)
@@ -253,12 +253,12 @@ func TestHandleRunTailOverrideOnSuccess(t *testing.T) {
 func TestHandleRunExcerptFromAuto(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:     []string{"echo", "ok"},
 		ExcerptFrom: excerptFromAuto,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExcerptFrom != excerptFromHead {
 		t.Errorf("ExcerptFrom = %q, want %q", out.ExcerptFrom, excerptFromHead)
@@ -268,7 +268,7 @@ func TestHandleRunExcerptFromAuto(t *testing.T) {
 func TestHandleRunInvalidExcerptFrom(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, _, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, _, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:     []string{"echo", "ok"},
 		ExcerptFrom: "middle",
 	})
@@ -280,11 +280,11 @@ func TestHandleRunInvalidExcerptFrom(t *testing.T) {
 func TestHandleRunThreadsSessionID(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{SessionID: "SESS"}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{SessionID: "SESS"}, nil, runInput{
 		Command: []string{"echo", "hi"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 
 	meta, err := model.ReadMeta(filepath.Join(model.CaptureRoot(), out.ID))

@@ -194,7 +194,12 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 	return nil
 }
 
-// check evaluates every command in the call. A nil error with a nil Pending permits execution of
+// roundOffer receives the first round of a call that needs approval, before it is stored. It returns
+// true when it took the round, so the gate stores nothing and returns Offered. It runs with no lock of
+// the gate, the session layer, or the rules file held, so it may take any lock of its own.
+type roundOffer func(round approvalRound) bool
+
+// checkOffering evaluates every command in the call. A nil error with a nil Pending permits execution of
 // all of them. A refusal error blocks the whole call, and every one ends with the trailer
 // refusalTrailer formats. An error that no site gave a code to reports as internal.
 //
@@ -204,17 +209,9 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 //
 // A retry reads its forms even when no command needs a prompt any more. A form whose commands are
 // all allowed now can still carry a remember to save.
-func (g *gate) check(call approvalCall) (gateOutcome, error) {
-	return g.checkOffering(call, nil)
-}
-
-// roundOffer receives the first round of a call that needs approval, before it is stored. It returns
-// true when it took the round, so the gate stores nothing and returns Offered. It runs with no lock of
-// the gate, the session layer, or the rules file held, so it may take any lock of its own.
-type roundOffer func(round approvalRound) bool
-
-// checkOffering is check for a caller that can take a first round into something other than the
-// pending store, such as a task.
+//
+// A caller that can take a first round into something other than the pending store, such as a
+// task, passes an offer hook. A nil offer stores the round in the pending store.
 func (g *gate) checkOffering(call approvalCall, offer roundOffer) (gateOutcome, error) {
 	outcome, err := g.checkCall(call, offer)
 	if err != nil {

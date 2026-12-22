@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -404,12 +403,4 @@ func toolResultOf(out any, err error) *mcpsdk.CallToolResult {
 	res.Content = []mcpsdk.Content{&mcpsdk.TextContent{Text: string(raw)}}
 
 	return res
-}
-
-// uniqueSorted returns the indexes in order, each once.
-func uniqueSorted(idx []int) []int {
-	out := slices.Clone(idx)
-	slices.Sort(out)
-
-	return slices.Compact(out)
 }

@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
+
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
@@ -315,5 +317,57 @@ func TestTaskRunLookupBoundsItsFinishedAnswers(t *testing.T) {
 
 	if _, ok := lookup.final[fmt.Sprintf("t%d", maxTaskAnswers+4)]; !ok {
 		t.Errorf("the newest answer is missing")
+	}
+}
+
+// TestTaskRunLookupBoundsItsFinishedAnswersByBytes covers the size bound on the same cache. Fewer
+// than maxTaskAnswers large results must still stay under maxTaskAnswerBytes, oldest out. A dropped
+// answer is rebuilt from its run record on the next poll. It would catch a count-only bound, which
+// holds about 84 MB of pool results.
+func TestTaskRunLookupBoundsItsFinishedAnswersByBytes(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	clock := &fakeClock{now: taskTestStart}
+	lookup := newTaskRunLookup(clock.Now)
+
+	seedLookupRun(t, lookupRun{ID: "AAAAAA", State: model.RunStateFinished, Task: lookupTask("t1", 60000, taskTestStart.Add(time.Minute))})
+
+	first, ok := lookup.answer("t1")
+	if !ok || first.Status != taskCompleted {
+		t.Fatalf("first answer = %+v, %v", first, ok)
+	}
+
+	const big = 1 << 20
+
+	filler := strings.Repeat("x", big)
+	count := 2 * maxTaskAnswerBytes / big
+
+	if count >= maxTaskAnswers {
+		t.Fatalf("setup: %d fillers reach the count bound of %d", count, maxTaskAnswers)
+	}
+
+	for i := range count {
+		lookup.keep(fmt.Sprintf("big-%d", i), &taskWire{Result: &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: filler}}}})
+	}
+
+	if lookup.bytes > maxTaskAnswerBytes {
+		t.Errorf("kept %d bytes, want at most %d", lookup.bytes, maxTaskAnswerBytes)
+	}
+
+	if len(lookup.final) != len(lookup.finalIDs) || len(lookup.final) != len(lookup.sizes) {
+		t.Errorf("tables disagree: %d answers, %d ids, %d sizes", len(lookup.final), len(lookup.finalIDs), len(lookup.sizes))
+	}
+
+	if _, ok := lookup.final["t1"]; ok {
+		t.Fatalf("the oldest answer was not dropped for size")
+	}
+
+	if _, ok := lookup.final[fmt.Sprintf("big-%d", count-1)]; !ok {
+		t.Errorf("the newest answer is missing")
+	}
+
+	again, ok := lookup.answer("t1")
+	if !ok || resultTextOf(again) != resultTextOf(first) {
+		t.Errorf("rebuilt answer = %+v, %v; want the first answer", again, ok)
 	}
 }

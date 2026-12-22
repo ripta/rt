@@ -529,7 +529,7 @@ func TestTaskIgnoresUpdatesThatChangeNothing(t *testing.T) {
 }
 
 // TestTaskOnlyTheFirstFinalUpdateMoves proves that when updates race to end the wait, the kind ends the
-// task once, and that a later update and a late Finish change neither its status nor its result. Whatever
+// task once, and that a later update and a late finishWorking change neither its status nor its result. Whatever
 // the interleaving, exactly one update sees no outstanding key.
 func TestTaskOnlyTheFirstFinalUpdateMoves(t *testing.T) {
 	const forms = 8
@@ -572,8 +572,8 @@ func TestTaskOnlyTheFirstFinalUpdateMoves(t *testing.T) {
 
 	updateKeys(t, l, rec.id, taskProbeKey(1))
 
-	if rec.Finish(fakeCompleted("late")) {
-		t.Error("late Finish ended a task that had ended")
+	if rec.finishWorking(fakeCompleted("late")) {
+		t.Error("late finishWorking ended a task that had ended")
 	}
 
 	after := mustGet(t, l, rec.id)
@@ -739,11 +739,11 @@ func TestTaskSteps(t *testing.T) {
 		t.Fatalf("status = %v, want working", got["status"])
 	}
 
-	if !rec.Finish(fakeCompleted("done")) {
-		t.Fatal("Finish did not end a working task")
+	if !rec.finishWorking(fakeCompleted("done")) {
+		t.Fatal("finishWorking did not end a working task")
 	}
-	if rec.Finish(fakeCompleted("again")) {
-		t.Error("a second Finish ended the task again")
+	if rec.finishWorking(fakeCompleted("again")) {
+		t.Error("a second finishWorking ended the task again")
 	}
 	if got := mustGet(t, l, rec.id); got["status"] != taskCompleted {
 		t.Errorf("status = %v, want completed", got["status"])
@@ -818,10 +818,14 @@ func TestTaskOfferSeam(t *testing.T) {
 	}
 }
 
-// TestTaskProbeOverARealConnection proves the layer's context reaches a registered tool handler in
-// go-sdk, so the handler can answer with a task, and that each id reaches its own task over the wire.
+// TestTaskProbeOverARealConnection owns the probe's own lifecycle over a real connection: the server
+// advertises the extension, each task method answers an unknown id with invalid params, the probe's
+// call reaches go-sdk's tool handler with the layer's context and answers with a task, the id reaches
+// its own task over the wire, and the probe ends that task on a client's cancel.
+//
 // It would catch an SDK that hands the handler a fresh context, which leaves every approval call
-// synchronous. It cannot prove how Claude Code reads the task.
+// synchronous. It does not own how an approval call becomes a task, which the parity test proves. It
+// cannot prove how Claude Code reads the task.
 func TestTaskProbeOverARealConnection(t *testing.T) {
 	ctx := context.Background()
 	server := mustServer(t)(newServer("test", time.Now(), "SESS", &gate{blindlyAllow: true}, nil))
@@ -848,6 +852,10 @@ func TestTaskProbeOverARealConnection(t *testing.T) {
 		t.Fatalf("client.Connect: %v", err)
 	}
 	t.Cleanup(func() { _ = cs.Close() })
+
+	if _, ok := cs.InitializeResult().Capabilities.Extensions[tasksExtension]; !ok {
+		t.Errorf("server capabilities = %+v, want the tasks extension", cs.InitializeResult().Capabilities)
+	}
 
 	for _, method := range []string{"tasks/get", "tasks/cancel"} {
 		_, err := mcpsdk.CallCustomMethod[*taskIDParams, *taskWire](ctx, cs, method, &taskIDParams{TaskID: "nope"})
@@ -899,6 +907,11 @@ func TestTaskProbeOverARealConnection(t *testing.T) {
 
 	if _, err := mcpsdk.CallCustomMethod[*taskIDParams, *taskWire](ctx, cs, "tasks/cancel", &taskIDParams{TaskID: id}); err != nil {
 		t.Fatalf("tasks/cancel: %v", err)
+	}
+
+	w, err = mcpsdk.CallCustomMethod[*taskIDParams, *taskWire](ctx, cs, "tasks/get", &taskIDParams{TaskID: id})
+	if err != nil || w.Status != taskCancelled {
+		t.Errorf("after cancel: %+v, %v; want cancelled", w, err)
 	}
 }
 
@@ -952,14 +965,14 @@ func TestTaskIgnoresAnAnswerWithNoAction(t *testing.T) {
 	}
 }
 
-// TestTaskFinishRefusesATaskThatIsNotWorking proves Finish ends only a working task. Called on a
+// TestTaskFinishWorkingRefusesATaskThatIsNotWorking proves finishWorking ends only a working task. Called on a
 // waiting task it would skip the form the person has not answered.
-func TestTaskFinishRefusesATaskThatIsNotWorking(t *testing.T) {
+func TestTaskFinishWorkingRefusesATaskThatIsNotWorking(t *testing.T) {
 	l, _ := newTestLayer()
 
 	waiting := mustCreate(t, l, waitingSpec(&fakeTaskKind{}, 1))
-	if waiting.Finish(fakeCompleted("skipped the form")) {
-		t.Error("Finish ended a task that was waiting on a form")
+	if waiting.finishWorking(fakeCompleted("skipped the form")) {
+		t.Error("finishWorking ended a task that was waiting on a form")
 	}
 
 	if got := mustGet(t, l, waiting.id); got["status"] != taskInputRequired {
@@ -989,7 +1002,7 @@ func TestTaskKindFinishesItsOwnTask(t *testing.T) {
 	}
 
 	if !finish(fakeCompleted("the run's result")) {
-		t.Fatal("Finish did not end the working task")
+		t.Fatal("finishWorking did not end the working task")
 	}
 
 	got := mustGet(t, l, rec.id)
@@ -999,6 +1012,6 @@ func TestTaskKindFinishesItsOwnTask(t *testing.T) {
 	}
 
 	if finish(fakeCompleted("again")) {
-		t.Error("a second Finish ended the task again")
+		t.Error("a second finishWorking ended the task again")
 	}
 }

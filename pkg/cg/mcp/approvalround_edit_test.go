@@ -31,7 +31,7 @@ func multiRound(call approvalCall) approvalCall {
 func firstRound(t *testing.T, g *gate, call approvalCall) *mcpsdk.CallToolResult {
 	t.Helper()
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -53,7 +53,7 @@ func TestSecondRoundAsksOnlyTheFailedForms(t *testing.T) {
 		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]", "allow_extra_args": true}),
 	}
 
-	second, err := g.check(retryCall(call, pending, answers))
+	second, err := g.checkOffering(retryCall(call, pending, answers), nil)
 	if err != nil {
 		t.Fatalf("round 1 retry: %v", err)
 	}
@@ -86,13 +86,14 @@ func TestSecondRoundAsksOnlyTheFailedForms(t *testing.T) {
 		t.Errorf("a remember was written before round 2 resolved:\n%s", file)
 	}
 
-	if _, err := g.check(retryCall(call, pending, answers)); !errors.Is(err, ErrPendingApproval) {
+	if _, err := g.checkOffering(retryCall(call, pending, answers), nil); !errors.Is(err, ErrPendingApproval) {
 		t.Errorf("reusing the round 1 nonce: err = %v, want ErrPendingApproval", err)
 	}
 
-	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+	final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, x]"}),
-	}))
+	}), nil)
+
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("round 2 retry = %+v, %v; want a clean run", final, err)
 	}
@@ -107,7 +108,7 @@ func TestSecondRoundAsksOnlyTheFailedForms(t *testing.T) {
 		t.Errorf("project file should hold one printf rule:\n%s", file)
 	}
 
-	again, err := g.check(testCall(echoHi, []string{"printf", "x"}))
+	again, err := g.checkOffering(testCall(echoHi, []string{"printf", "x"}), nil)
 	if err != nil || again.Pending != nil {
 		t.Errorf("remembered rules should allow both commands now: pending=%v err=%v", again.Pending != nil, err)
 	}
@@ -143,14 +144,15 @@ func TestSecondRoundAnswers(t *testing.T) {
 			call := multiRound(testCall(echoHi))
 			pending := firstRound(t, g, call)
 
-			second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+			second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 				"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
-			}))
+			}), nil)
+
 			if err != nil || second.Pending == nil {
 				t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 			}
 
-			final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{"approval-1": test.Answer}))
+			final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{"approval-1": test.Answer}), nil)
 			if test.WantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.WantErr) {
 					t.Fatalf("err = %v, want %q", err, test.WantErr)
@@ -190,9 +192,10 @@ func TestUnreadableFieldAsksAgainWithTheOriginalCommand(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "not a list"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
@@ -215,10 +218,11 @@ func TestSecondRoundDivergenceAnswerCarries(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 		"divergence": accept(map[string]any{"choice": divergeOverwrite}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
@@ -226,9 +230,10 @@ func TestSecondRoundDivergenceAnswerCarries(t *testing.T) {
 		t.Errorf("round 2 asks the divergence question again")
 	}
 
-	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+	final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
-	}))
+	}), nil)
+
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("round 2 retry = %+v, %v", final, err)
 	}
@@ -317,7 +322,7 @@ func TestNoSecondRound(t *testing.T) {
 				}
 			}
 
-			second, err := g.check(retryCall(call, pending, test.Answers))
+			second, err := g.checkOffering(retryCall(call, pending, test.Answers), nil)
 			if test.WantErr != "" {
 				if err == nil || !strings.Contains(err.Error(), test.WantErr) || !strings.Contains(err.Error(), "skipping remember:") {
 					t.Fatalf("err = %v, want %q with a skipped-remember note", err, test.WantErr)
@@ -359,9 +364,10 @@ func TestNoSecondRoundWhenTheProjectFileIsUnreadable(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending != nil {
 		t.Fatalf("retry = %+v, %v; want a run", second, err)
 	}
@@ -378,9 +384,10 @@ func TestSecondRoundRefusesASwappedBinary(t *testing.T) {
 	call := multiRound(testCall(echoHi))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
@@ -390,7 +397,7 @@ func TestSecondRoundRefusesASwappedBinary(t *testing.T) {
 	})
 	swapped.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
-	_, err = g.check(swapped)
+	_, err = g.checkOffering(swapped, nil)
 	if err == nil || !strings.Contains(err.Error(), "now resolves to a different executable") || !errors.Is(err, ErrPendingApproval) {
 		t.Fatalf("err = %v, want a stale resolution refusal", err)
 	}
@@ -404,11 +411,12 @@ func TestSecondRoundKeepsEachFormsOwnPosition(t *testing.T) {
 	call := multiRound(testCall(echoHi, []string{"printf", "x"}, []string{"cat", "y"}))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, bye]"}),
 		"approval-2": accept(map[string]any{"remember": rememberNo}),
 		"approval-3": accept(map[string]any{"remember": rememberProject, "rule": "[cat, z]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
@@ -459,7 +467,7 @@ func TestWrapperProgramEditsAreReasked(t *testing.T) {
 				answer[k] = v
 			}
 
-			second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(answer)}))
+			second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(answer)}), nil)
 			if err != nil || second.Pending == nil {
 				t.Fatalf("retry = %+v, %v; want a second round", second, err)
 			}
@@ -520,9 +528,10 @@ func TestPrefillThatCannotMatchIsExplainedBeforeTheAnswer(t *testing.T) {
 		}
 	}
 
-	final, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	final, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[no-such-tool, x]"}),
-	}))
+	}), nil)
+
 	if err != nil || final.Pending != nil || final.Warning != "" {
 		t.Fatalf("the bare-name edit should save: %+v, %v", final, err)
 	}
@@ -547,11 +556,11 @@ func TestRememberedRuleMatchesTheApprovedCommand(t *testing.T) {
 		call := testCall(echoHi)
 		pending := firstRound(t, g, call)
 
-		if _, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(rule)})); err != nil {
+		if _, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(rule)}), nil); err != nil {
 			t.Fatalf("remember %v: %v", rule, err)
 		}
 
-		again, err := g.check(testCall(echoHi))
+		again, err := g.checkOffering(testCall(echoHi), nil)
 		if err != nil || again.Pending != nil {
 			t.Errorf("remember %v: the approved command prompts again: pending=%v err=%v", rule, again.Pending != nil, err)
 		}
@@ -568,11 +577,11 @@ func TestRememberedInnerSuggestionRerunsWithoutAPrompt(t *testing.T) {
 		argv := []string{"wrap", "tool", "x"}
 		g, call, pending, _ := wrappedRound(t, w, w.rules(), argv)
 
-		if _, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(content)})); err != nil {
+		if _, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(content)}), nil); err != nil {
 			t.Fatalf("remember %v: %v", content, err)
 		}
 
-		again, err := g.check(testCall(argv))
+		again, err := g.checkOffering(testCall(argv), nil)
 		if err != nil || again.Pending != nil {
 			t.Errorf("remember %v: the wrapped command prompts again: pending=%v err=%v", content, again.Pending != nil, err)
 		}
@@ -585,9 +594,10 @@ func TestInnerEditIsCheckedAgainstTheInnerLayer(t *testing.T) {
 	g, call, pending, _ := wrappedRound(t, w, w.rules(), argv)
 	call = multiRound(call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[wrap, tool, x]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -750,17 +760,19 @@ func TestSecondRoundRefusesACommandRoundOneNeverApproved(t *testing.T) {
 		t.Fatalf("adding the allow rule: %v", err)
 	}
 
-	second, err := allowing.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := allowing.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": decline(),
 		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, y]"}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
 
-	_, err = strict.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+	_, err = strict.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 		"approval-2": accept(map[string]any{"remember": rememberNo}),
-	}))
+	}), nil)
+
 	if err == nil || !errors.Is(err, ErrPendingApproval) || !strings.Contains(err.Error(), "was not approved in the earlier round") {
 		t.Fatalf("err = %v, want a refusal for the command nobody approved", err)
 	}
@@ -984,14 +996,15 @@ func TestHomeProgramPrefillRemembersTildeSpelling(t *testing.T) {
 		t.Fatalf("pre-fill = %+v, want %v", plan, want)
 	}
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[~/bin/echo, hi]"}),
-	}))
+	}), nil)
+
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -1001,7 +1014,7 @@ func TestHomeProgramPrefillRemembersTildeSpelling(t *testing.T) {
 		t.Errorf("project file = %q, %v; want the ~ spelling", written, err)
 	}
 
-	again, err := g.check(testCall([]string{program, "hi"}))
+	again, err := g.checkOffering(testCall([]string{program, "hi"}), nil)
 	if err != nil || again.Pending != nil {
 		t.Errorf("the second command = %+v, %v; want the remembered rule to allow it", again, err)
 	}
@@ -1015,14 +1028,15 @@ func TestHomeProgramEditBackToAbsolutePathSaves(t *testing.T) {
 	g, root, program := homeProgramGate(t)
 	call := testCall([]string{program, "hi"})
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[" + program + ", hi]"}),
-	}))
+	}), nil)
+
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -1032,7 +1046,7 @@ func TestHomeProgramEditBackToAbsolutePathSaves(t *testing.T) {
 		t.Errorf("project file = %q, %v; want the absolute spelling only", written, err)
 	}
 
-	again, err := g.check(testCall([]string{program, "hi"}))
+	again, err := g.checkOffering(testCall([]string{program, "hi"}), nil)
 	if err != nil || again.Pending != nil {
 		t.Errorf("the second command = %+v, %v; want the remembered rule to allow it", again, err)
 	}
@@ -1052,10 +1066,11 @@ func TestSecondRoundRunsTheCommandsOfASkippedForm(t *testing.T) {
 	call.KeyLimit = 1
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, nope]", "allow_extra_args": true}),
 		"approval-2": accept(map[string]any{"remember": rememberProject, "rule": "[printf, nope]", "allow_extra_args": true}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("round 1 retry = %+v, %v; want a second round", second, err)
 	}
@@ -1064,9 +1079,10 @@ func TestSecondRoundRunsTheCommandsOfASkippedForm(t *testing.T) {
 		t.Fatalf("round 2 forms = %d, want the one the key limit allows", len(second.Pending.InputRequests))
 	}
 
-	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+	final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberNo}),
-	}))
+	}), nil)
+
 	if err != nil || final.Pending != nil {
 		t.Fatalf("round 2 retry = %+v, %v; want both commands to run", final, err)
 	}

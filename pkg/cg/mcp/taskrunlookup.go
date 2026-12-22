@@ -1,6 +1,7 @@
 package mcp
 
 import (
+	"encoding/json"
 	"sync"
 	"time"
 
@@ -17,6 +18,12 @@ const (
 	// maxTaskAnswers bounds the finished answers the lookup keeps. They are kept so a terminal answer
 	// never changes on a later poll.
 	maxTaskAnswers = 256
+
+	// maxTaskAnswerBytes bounds the finished answers by size as well. A held pool result measures about
+	// 330 KB at worst, so the count alone would allow about 84 MB. The store holds 64 results near
+	// 21 MB, and this is a little above that. An answer dropped for the bound is rebuilt from its run
+	// record on the next poll, so the bound costs one read and never an answer.
+	maxTaskAnswerBytes = 24 << 20
 
 	// maxTaskRuns bounds the task-to-run entries registered by this server. Four times the store's cap
 	// keeps every live task and a long tail of dropped ones. An evicted entry costs one rescan, since
@@ -44,12 +51,14 @@ type taskRunLookup struct {
 	scanned  map[string]string
 	final    map[string]*taskWire
 	finalIDs []string
+	sizes    map[string]int
+	bytes    int
 	lastScan time.Time
 	scanDone bool
 }
 
 func newTaskRunLookup(now func() time.Time) *taskRunLookup {
-	return &taskRunLookup{now: now, scan: model.ScanTaskRuns, runs: map[string]string{}, final: map[string]*taskWire{}}
+	return &taskRunLookup{now: now, scan: model.ScanTaskRuns, runs: map[string]string{}, final: map[string]*taskWire{}, sizes: map[string]int{}}
 }
 
 // register records the run a task started, so a poll for a task the cap dropped needs no scan.
@@ -130,14 +139,32 @@ func (l *taskRunLookup) answer(taskID string) (*taskWire, bool) {
 	return &c, true
 }
 
-// keep remembers a terminal answer, dropping the oldest when the bound is reached.
+// keep remembers a terminal answer, dropping the oldest while the count or the byte bound is
+// reached. An answer larger than the byte bound is not kept.
 func (l *taskRunLookup) keep(taskID string, w *taskWire) {
-	for len(l.finalIDs) >= maxTaskAnswers {
-		delete(l.final, l.finalIDs[0])
+	size := 0
+	if b, err := json.Marshal(w); err == nil {
+		size = len(b)
+	}
+
+	if size > maxTaskAnswerBytes {
+		return
+	}
+
+	for len(l.finalIDs) > 0 && (len(l.finalIDs) >= maxTaskAnswers || l.bytes+size > maxTaskAnswerBytes) {
+		oldest := l.finalIDs[0]
+
+		l.bytes -= l.sizes[oldest]
+
+		delete(l.final, oldest)
+		delete(l.sizes, oldest)
+
 		l.finalIDs = l.finalIDs[1:]
 	}
 
 	l.final[taskID] = w
+	l.sizes[taskID] = size
+	l.bytes += size
 	l.finalIDs = append(l.finalIDs, taskID)
 }
 

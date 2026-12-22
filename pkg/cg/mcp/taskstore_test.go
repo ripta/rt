@@ -56,8 +56,8 @@ func TestTaskRetentionKeepsAFetchedTaskForAnHour(t *testing.T) {
 	fetched := mustCreate(t, l, workingSpec(&fakeTaskKind{}))
 	unfetched := mustCreate(t, l, workingSpec(&fakeTaskKind{}))
 
-	fetched.Finish(fakeCompleted("a"))
-	unfetched.Finish(fakeCompleted("b"))
+	fetched.finishWorking(fakeCompleted("a"))
+	unfetched.finishWorking(fakeCompleted("b"))
 	mustGet(t, l, fetched.id)
 
 	clock.Advance(taskRetention - time.Second)
@@ -100,13 +100,13 @@ func TestTaskCapDropOrder(t *testing.T) {
 		live = append(live, mustCreate(t, l, workingSpec(&fakeTaskKind{})).id)
 	}
 
-	finished["run-result"].Finish(fakeCompleted("ran"))
+	finished["run-result"].finishWorking(fakeCompleted("ran"))
 	clock.Advance(time.Second)
-	finished["nothing-ran"].Finish(taskOutcome{Status: taskFailed, Message: "nothing ran", NothingRan: true})
+	finished["nothing-ran"].finishWorking(taskOutcome{Status: taskFailed, Message: "nothing ran", NothingRan: true})
 
 	clock.Advance(time.Second)
-	finished["fetched-new"].Finish(fakeCompleted("x"))
-	finished["fetched-old"].Finish(fakeCompleted("y"))
+	finished["fetched-new"].finishWorking(fakeCompleted("x"))
+	finished["fetched-old"].finishWorking(fakeCompleted("y"))
 
 	mustGet(t, l, finished["fetched-old"].id)
 	clock.Advance(time.Minute)

@@ -3,7 +3,6 @@ package mcp
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -218,70 +216,6 @@ func TestTaskProbeNeedsTheExtension(t *testing.T) {
 		if _, isTask := res.(*taskWire); isTask {
 			t.Errorf("%s: got a task, want the tool's own answer", name)
 		}
-	}
-}
-
-// TestTaskProbeCancel proves a client's tasks/cancel ends a waiting task, and that cancelling a task
-// that already ended leaves its status alone.
-func TestTaskProbeCancel(t *testing.T) {
-	clock := &fakeClock{now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
-	p := newTestProbe(clock.Now)
-
-	waiting := startProbeTask(t, p, taskProbeInput{Case: taskCaseAnswer})
-	ack, err := p.layer.cancel(context.Background(), nil, &taskIDParams{TaskID: waiting})
-	if err != nil {
-		t.Fatalf("tasks/cancel: %v", err)
-	}
-	assertWire(t, "CancelTaskResult", ack)
-
-	if got := getProbeTask(t, p, waiting)["status"]; got != taskCancelled {
-		t.Errorf("waiting task status = %v, want cancelled", got)
-	}
-
-	failed := startProbeTask(t, p, taskProbeInput{Case: taskCaseFail, AfterSeconds: 1})
-	clock.Advance(time.Second)
-	if _, err := p.layer.cancel(context.Background(), nil, &taskIDParams{TaskID: failed}); err != nil {
-		t.Fatalf("tasks/cancel: %v", err)
-	}
-
-	if got := getProbeTask(t, p, failed)["status"]; got != taskFailed {
-		t.Errorf("ended task status = %v, want failed", got)
-	}
-}
-
-// TestTaskProbeUnknownTask proves an unknown id gets the invalid-params error Claude Code reads as
-// an unknown task, over a real connection, and that the server advertises the extension.
-func TestTaskProbeUnknownTask(t *testing.T) {
-	ctx := context.Background()
-	server := mustServer(t)(newServer("test", time.Now(), "SESS", &gate{blindlyAllow: true}, nil))
-
-	serverTransport, clientTransport := mcpsdk.NewInMemoryTransports()
-	ss, err := server.Connect(ctx, serverTransport, nil)
-	if err != nil {
-		t.Fatalf("server.Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = ss.Close() })
-
-	client := mcpsdk.NewClient(&mcpsdk.Implementation{Name: "test-client", Version: "0"}, nil)
-	if err := mcpsdk.AddSendingCustomMethod[*taskIDParams, *taskWire](client, "tasks/get"); err != nil {
-		t.Fatalf("registering tasks/get: %v", err)
-	}
-
-	cs, err := client.Connect(ctx, clientTransport, &mcpsdk.ClientSessionOptions{ProtocolVersion: protocolMultiRoundTrip})
-	if err != nil {
-		t.Fatalf("client.Connect: %v", err)
-	}
-	t.Cleanup(func() { _ = cs.Close() })
-
-	if _, ok := cs.InitializeResult().Capabilities.Extensions[tasksExtension]; !ok {
-		t.Errorf("server capabilities = %+v, want the tasks extension", cs.InitializeResult().Capabilities)
-	}
-
-	_, err = mcpsdk.CallCustomMethod[*taskIDParams, *taskWire](context.Background(), cs, "tasks/get", &taskIDParams{TaskID: "nope"})
-
-	var wire *jsonrpc.Error
-	if !errors.As(err, &wire) || wire.Code != jsonrpc.CodeInvalidParams {
-		t.Fatalf("err = %v, want code %d", err, jsonrpc.CodeInvalidParams)
 	}
 }
 

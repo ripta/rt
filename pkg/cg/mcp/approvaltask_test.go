@@ -715,7 +715,7 @@ func TestApprovalTaskRetryNeverOffersATask(t *testing.T) {
 	e := newTaskEnv(t, "version: 1\n")
 	call := testCall(echoHi)
 
-	first, err := e.g.check(call)
+	first, err := e.g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v", first, err)
 	}
@@ -740,7 +740,7 @@ func TestApprovalTaskRetryNeverOffersATask(t *testing.T) {
 	again := testCall(echoHi, []string{"printf", "x"})
 	again.MultiRound = true
 
-	pending, err := e.g.check(again)
+	pending, err := e.g.checkOffering(again, nil)
 	if err != nil || pending.Pending == nil {
 		t.Fatalf("grouped first call = %+v, %v", pending, err)
 	}
