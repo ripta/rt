@@ -1044,6 +1044,8 @@ func TestApprovalTaskAutoWaitIsSizedAsTheSyncCallSizesIt(t *testing.T) {
 
 	started := runStart(nil, runOrigin{}, in)(testCall(in.Command), gateOutcome{}, taskStamp{TaskID: "t1", Now: clock.Now})
 
+	waitForRun(t, started.Result)
+
 	text := resultText(started.Result)
 	if !strings.Contains(text, `"wait_timeout_ms_used":300000`) {
 		t.Fatalf("result = %s, want a 300000 ms wait", text)

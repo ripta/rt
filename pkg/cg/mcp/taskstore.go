@@ -24,8 +24,8 @@ import (
 // commands of 1 KiB with both excerpts at 16 KiB. It measures about 330 KB, so 64 held results stay
 // near 21 MB.
 //
-// The probe's tasks count toward the cap too. create accepts a working task for the probe only, since
-// every approval task starts waiting on a form.
+// The probe's tasks count toward the cap too. create accepts a working task for the probe only,
+// since every approval task starts waiting on a form.
 const maxTasks = 64
 
 // taskRetention is how long a task stays after a client fetched its terminal status. A task nobody

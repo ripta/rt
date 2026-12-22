@@ -116,9 +116,9 @@ func registerRunMany(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrig
 
 // runManyWithTasks gates and runs a pool. Every distinct command passes the gate before the first
 // spawn, and the unapproved ones share one input-required round. req is nil for callers that skip
-// the protocol, which cannot prompt. A server that can answer a pool that needs approval with a task
-// passes tasks. The conditions are the ones runWithTasks documents, and so is the rule that no lock is held
-// when the task is offered.
+// the protocol, which cannot prompt. A server that can answer a pool that needs approval with a
+// task passes tasks. The conditions are the ones runWithTasks documents, and so is the rule that no
+// lock is held when the task is offered.
 func runManyWithTasks(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.CallToolRequest, origin runOrigin, tasks *taskApprovals, in runManyInput) (*mcpsdk.CallToolResult, runManyOutput, error) {
 	repeat, parallelism, err := validateRunMany(in)
 	if err != nil {

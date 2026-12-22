@@ -412,6 +412,8 @@ func TestApprovalTaskResultKeepsTheSDKsKeyOrder(t *testing.T) {
 		t.Fatalf("sync CallTool: %v", err)
 	}
 
+	waitForRun(t, syncRes)
+
 	clock := &fakeClock{now: taskTestStart}
 	tc := connectTaskClient(t, newTestGate(t, "version: 1\n", false), clock.Now)
 
@@ -419,6 +421,8 @@ func TestApprovalTaskResultKeepsTheSDKsKeyOrder(t *testing.T) {
 	if w.Result == nil {
 		t.Fatalf("no result: %+v", w)
 	}
+
+	waitForRun(t, w.Result)
 
 	raw := func(res *mcpsdk.CallToolResult) []string {
 		structured, _ := json.Marshal(res.StructuredContent)

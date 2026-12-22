@@ -427,6 +427,8 @@ func TestRunManyTaskAutoWaitIsSizedAsTheSyncCallSizesIt(t *testing.T) {
 
 	started := runManyStart(nil, runOrigin{}, in, 1, 2)(poolCall(poolTestCommands...), gateOutcome{}, taskStamp{TaskID: "t1", Now: clock.Now})
 
+	waitForPool(t, started.Result)
+
 	text := resultText(started.Result)
 	if !strings.Contains(text, `"wait_timeout_ms_used":300000`) {
 		t.Fatalf("result = %s, want a 300000 ms wait", text)

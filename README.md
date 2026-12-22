@@ -1284,11 +1284,11 @@ one-shot `claude -p` run lists none. A stream-json run and an Agent SDK session 
 
 The command has not run when the task is created. A decline, a dismissal, or a refusal ends the task at once. An expiry
 ends it at the deadline. Its result is the refusal with its trailer. Nothing ran. A cancel before the run starts ends
-the task as cancelled. An accept moves the task to working. A working task completes when the run finishes or its wait times out. Its result is
-what the synchronous call would have returned. `wait`, `wait_timeout_ms`, and `wait_timeout_auto` apply as they do
-synchronously. The wait starts when the approved run starts. When the wait times out, the task completes with the
-timed-out result and the run id, and the run goes on. Resume it with `cg_wait` on that id. With `wait=false`, the task
-completes with the run id once the run starts.
+the task as cancelled. An accept moves the task to working. A working task completes when the run finishes or its wait
+times out. Its result is what the synchronous call would have returned. `wait`, `wait_timeout_ms`, and
+`wait_timeout_auto` apply as they do synchronously. The wait starts when the approved run starts. When the wait times
+out, the task completes with the timed-out result and the run id, and the run goes on. Resume it with `cg_wait` on that
+id. With `wait=false`, the task completes with the run id once the run starts.
 
 A waiting task expires 5 minutes after the later of its creation and the last `tasks/update` cg received. An update for
 any task counts, even a late one, or one for an id cg does not know. Any answer shows that the user is present. An
