@@ -1126,11 +1126,13 @@ that promise:
   are `docker exec`, `chroot`, `npx`, and `direnv exec`.
 
 cg carries a built-in list of such programs: `watch`, `ssh`, `su`, `script`,
-`sudo -s`, `sudo -i`, `docker exec`, `docker run`, `kubectl exec`, `chroot`,
-`nsenter`, `npx`, `npm exec`, `direnv exec`, `mise exec`, `pipenv run`,
-`nix develop`, and shells outside the default deny. A wrapper rule never peels
-a command headed by one of them. The rule still loads, and `cg lint` warns that
-it has no effect. An `exact` rule on the same program still works.
+`sudo -s`, `sudo -i`, `flock -c`, `tmux new-session`, `nix-shell --run`,
+`parallel`, `entr -s`, `xterm -e`, `docker exec`, `docker run`, `podman run`,
+`kubectl exec`, `chroot`, `nsenter`, `npx`, `npm exec`, `direnv exec`,
+`mise exec`, `pipenv run`, `nix develop`, and shells outside the default
+deny. A wrapper rule never peels a command headed by one of them. The rule
+still loads, and `cg lint` warns that it has no effect. An `exact` rule on the
+same program still works.
 
 The list is a backstop. It matches leading tokens, so it misses combined flags
 such as `sudo -Es` and flags in the middle such as `sudo -u bob -s`. It misses
