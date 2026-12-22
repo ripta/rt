@@ -5,12 +5,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
 
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/ripta/rt"
 	"github.com/ripta/rt/pkg/cg/approve"
 	"github.com/ripta/rt/pkg/cg/model"
 )
@@ -535,5 +540,85 @@ func TestNoTrailerOnErrorsThatAreNotGateRefusals(t *testing.T) {
 	_, _, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{})
 	if err == nil || strings.Contains(err.Error(), refusalPrefix) {
 		t.Errorf("err = %v, want an argument error with no trailer", err)
+	}
+}
+
+// refusalReasonsInSource reads the reason codes from refusal.go itself, so a code added there is
+// found without a second list to keep in step.
+func refusalReasonsInSource(t *testing.T) []string {
+	t.Helper()
+
+	file, err := parser.ParseFile(token.NewFileSet(), "refusal.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parsing refusal.go: %v", err)
+	}
+
+	var codes []string
+	for _, decl := range file.Decls {
+		gen, ok := decl.(*ast.GenDecl)
+		if !ok || gen.Tok != token.CONST {
+			continue
+		}
+
+		for _, spec := range gen.Specs {
+			vs, ok := spec.(*ast.ValueSpec)
+			if !ok {
+				continue
+			}
+
+			if id, ok := vs.Type.(*ast.Ident); !ok || id.Name != "refusalReason" {
+				continue
+			}
+
+			for _, v := range vs.Values {
+				lit, ok := v.(*ast.BasicLit)
+				if !ok || lit.Kind != token.STRING {
+					t.Fatalf("a refusalReason constant is not a string literal at %v", lit)
+				}
+
+				codes = append(codes, strings.Trim(lit.Value, `"`))
+			}
+		}
+	}
+
+	return codes
+}
+
+var readmeReasonRE = regexp.MustCompile("(?m)^  - `([a-z_]+)` means")
+
+// A client that reads the trailer learns the reason codes from the README's contract. A code that
+// the gate can emit and the README does not list is one a client cannot classify, and a listed code
+// that the gate never emits misleads it. The test compares the two sets.
+func TestReadmeListsEveryRefusalReason(t *testing.T) {
+	_, rest, ok := strings.Cut(rt.README, "- `reason` is one of these codes.")
+	if !ok {
+		t.Fatalf("README has no reason list")
+	}
+
+	list, _, ok := strings.Cut(rest, "- An error that is not a refusal has no trailer.")
+	if !ok {
+		t.Fatalf("README's reason list has no end")
+	}
+
+	var documented []string
+	for _, m := range readmeReasonRE.FindAllStringSubmatch(list, -1) {
+		documented = append(documented, m[1])
+	}
+
+	inSource := refusalReasonsInSource(t)
+	if len(inSource) < 11 {
+		t.Fatalf("refusal.go yields %d reason codes, want at least 11: %v", len(inSource), inSource)
+	}
+
+	for _, code := range inSource {
+		if !slices.Contains(documented, code) {
+			t.Errorf("README's reason list lacks %q", code)
+		}
+	}
+
+	for _, code := range documented {
+		if !slices.Contains(inSource, code) {
+			t.Errorf("README lists reason %q, which refusal.go does not define", code)
+		}
 	}
 }

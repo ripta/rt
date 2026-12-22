@@ -111,7 +111,9 @@ Do not guess the expected duration. Call cg_stats with the command to see how lo
 
 A response that timed out carries elapsed_ms and, when earlier runs exist, history. Use them to size the next cg_wait timeout.
 
-If the client moves the call to the background, keep working or end the turn. Do not poll with cg_wait. The client delivers the result when the run finishes.
+If the client moves the call to the background, keep working or end the turn. Do not poll a backgrounded call with cg_wait. The client delivers the result when the run finishes.
+
+A call that needs approval may return as a task before the user answers. Its command has not run yet. Do not call the tool again for that command while the task waits, since that stacks a second approval. The task completes with the command's result once it has run. It completes with a refusal, and nothing ran, when the user declines or the approval expires. When a task result reports a timed-out wait, the run goes on. Resume it with cg_wait on the run id in that result.
 
 Use wait=false only to run other work alongside the command. Use cg_wait to resume a run whose original call was lost, such as after a client restart. Runs are recorded on disk, so the ID stays valid.
 

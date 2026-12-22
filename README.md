@@ -529,6 +529,9 @@ Or by hand in the MCP host config:
 
 The server registers twenty tools. It also registers two diagnostic probes
 that the table leaves out, `cg_elicit_test` and `cg_task_test`.
+`cg_elicit_test` sends elicitation forms, to show how a client renders them and
+what it returns. `cg_task_test` answers a call with a task that asks forms, to
+show how a client follows the task. Neither runs a command.
 
 | Tool | Purpose |
 |------|---------|
@@ -594,6 +597,14 @@ This check needs a platform where cg can read another process's parent and
 arguments, which today means macOS and Linux. A run started by `cg --capture`
 in a shell has no supervisor, so `cg cancel` refuses it. Stop it with ctrl-C in
 its shell.
+
+A run that an approval task started records what a restarted server needs to
+answer for the task. The record carries `task_id`, `task_tool`, `wait_until`,
+`wait_timeout_ms`, `excerpt_bytes`, and `excerpt_from`. A pool carries them in
+its manifest, and its member runs carry none. `cg_meta` and `cg meta` show them.
+A single run records the cap it applied. A pool records its own, and 0 means the
+call asked for no excerpts. A record written before the field existed has none,
+and a restarted server then uses the default. See "Approvals that return as a task" in `cg help rules`.
 
 Each run also starts a supervisor from the cg executable on disk. The server
 records that executable's path, its symlink target, and a SHA-256 of the file at
@@ -1221,7 +1232,8 @@ a `wrapper` rule.
 A rejected edit is asked about again on a client at protocol 2026-07-28 or
 later. The second round shows only the failed forms. Each carries a note that
 names the accepted edits and the command the edit misses. Nothing runs and
-nothing is written until the second round resolves. Then every project rule is
+nothing is written until the second round resolves, or until a decline, an
+expiry, or a cancel ends it. Then every project rule is
 written at once. Every session rule is held at once. Setting remember to no runs
 the command without saving. Decline or cancel refuses it. A further failed edit
 asks again.
@@ -1247,6 +1259,125 @@ The check misses what it has no shape for, such as `mysql -phunter2`,
 `--password hunter2`, `curl -u user:pass`, a token in a query parameter, a
 `Bearer` value with no digit, and an opaque value. No warning does not mean a
 rule is free of secrets. Read the rule before remembering it.
+
+### Approvals that return as a task
+
+A call that needs approval can return at once as a task. The model is then not blocked on the form. The task holds the
+form until the user answers. The mechanism is the MCP tasks extension, `io.modelcontextprotocol/tasks`, at protocol
+2026-07-28. Claude Code tells the model that the call started a server-side task and moved to the background. The model
+keeps working. The result arrives as a notification. Every client claim below holds under Claude Code 2.1.354, observed
+on 2026-12-21, unless a sentence names another build or date.
+
+cg answers with a task only when all of these hold:
+
+- The request lists the tasks extension.
+- The call is a first call of `cg_run` or `cg_run_many`, and it needs approval.
+- The first round needs at most 16 input keys. A rule form takes one key. A sandbox form and the divergence form take
+  one each.
+- The task store, which holds 64 tasks, has room. A task that is waiting or working is never dropped to make room.
+
+Every other call keeps the synchronous flow, which has no deadline. That covers a call that needs no approval, a call
+that a rule refuses, a retry, and a call over 16 keys. A client that lists no extension gets the synchronous flow too. A
+one-shot `claude -p` run lists none. A stream-json run and an Agent SDK session list none unless
+`CLAUDE_AUTO_BACKGROUND_TASKS=1` is set.
+
+The command has not run when the task is created. A decline, a dismissal, an expiry, or a refusal ends the task at once.
+Its result is the refusal with its trailer. Nothing ran. A cancel before the run starts ends the task as cancelled. An
+accept moves the task to working. A working task completes when the run finishes or its wait times out. Its result is
+what the synchronous call would have returned. `wait`, `wait_timeout_ms`, and `wait_timeout_auto` apply as they do
+synchronously. The wait starts when the approved run starts. When the wait times out, the task completes with the
+timed-out result and the run id, and the run goes on. Resume it with `cg_wait` on that id. With `wait=false`, the task
+completes with the run id once the run starts.
+
+A waiting task expires 5 minutes after the later of its creation and the last `tasks/update` cg received. An update for
+any task counts, even a late one, or one for an id cg does not know. Any answer shows that the user is present. An
+update never revives a task whose deadline has passed. cg judges every deadline on its own clock. The 5 minutes is
+fixed. At expiry the task completes with an error result. It is the refusal with reason `unanswered`, and nothing runs.
+Remembers from forms the user already accepted are written. The exception is a round that is stale, or that the rules
+now refuse. Then none is written, and the refusal says so. Every task-backed form states in its header when it expires.
+
+At 80 columns, Claude Code cuts a form's header line after 73 characters, and shows only the first three lines of its
+message. The header holds the expiry notice, which reads "Claude kept working. Expires 5m after last answer, not before
+20:41 PST." A task-backed form therefore does not show the working directory. It does not show the "Allow this command
+in" question, the "Approval n of m" position of a pool, or the "needs another look" mark of a second-round form either.
+The synchronous form shows all four. A one-command form showed its command. A two-command probe form showed both. No
+pool form was measured. No terminal wider than 80 columns was.
+
+Claude Code showed one form at a time. It sent no `tasks/get` while a form was on screen. Observed on 2026-12-10, in a
+build whose version was not recorded. The task still expires on cg's clock at its deadline. Claude Code does not see
+that, so the form stays on screen. An answer to it reaches cg after the deadline. cg ignores it. The model gets the
+refusal when Claude Code next polls. After the user pressed Esc to answer later, Claude Code polled every 2 seconds. Two
+waiting tasks, one behind the other, were not polled for three hours.
+
+Claude Code showed at most 16 input keys per task over the task's whole life, observed on 2026-12-10 in a build whose
+version was not recorded. It picks them in string order, which is why cg pads its keys. A key past the 16th is never
+shown, even after the others are answered. A later round, which asks again after a failed remember edit, takes fresh
+keys. A key that first appears after an update is shown. A later round fits only while the task's total stays within 16.
+The forms that do not fit are skipped with the remember warning. The commands run.
+
+Claude Code sends every shown form's answer in one `tasks/update`. A client that answers one key at a time also works.
+The task waits for every outstanding key. A decline or a dismissal of a command's form ends the task at once, without
+waiting for the other forms. The accepted remembers are written first. The reason is `declined` when a command's own
+prompt was declined or dismissed. It is `sandbox_declined` when only a sandbox prompt was. When the round is stale, or
+the rules now refuse a command, the refusal carries that reason instead, such as `stale` or `deny`. A decline's text
+names the commands that were not answered and did not run. A declined `divergence` form does not end the task. It only
+skips the project remembers. A user's `Elicitation` hook runs for a task's question in a terminal. Its cancel, decline,
+or accept arrives as an answer in `tasks/update`, as for a synchronous form.
+
+A `tasks/cancel` that arrives before the approved run starts cancels the task. Nothing runs. After the run starts, cg
+acknowledges the cancel. The run goes on. The task completes as usual, so a client that still follows it gets the run id
+and the result. What Claude Code tells the model after a cancel was not captured, so the model may not get the run id.
+Find the run with `cg_list`. Claude Code sends `tasks/cancel` when the user stops the task from `/tasks`, when Esc
+interrupts a call that it waits on under `CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1`, and at once for a task that asks a
+question in a session that cannot show one. It sends none for `/clear`, for exit, or for a declined or dismissed form.
+
+cg keeps a finished task for an hour after a `tasks/get` fetched its terminal status. It drops the task when it next
+makes room after that hour. A task nobody fetched stays until the store needs its slot. The store holds 64 tasks. When
+it is full, cg drops finished tasks to make room. Fetched ones go first. Unfetched ones where nothing ran go next, and
+unfetched ones that carry a run result go last. A waiting or working task is never dropped. A dropped run is survivable,
+since a `tasks/get` for its id is answered from the run record, as after a restart. A dropped task where nothing ran has
+no record, so its id is unknown.
+
+A restarted server knows no task. It answers `tasks/get` from the run record, or the pool manifest, that carries the
+task id. A finished run answers with its result. A run still going answers `working` until its stored wait ends. It then
+completes with the timed-out result and the run id. A call with `wait=false` answers with the run id at once. A run that
+died with no exit status answers `failed`. The remember warning of the gate is the one thing that a restart loses.
+
+A task that was still waiting at the restart has no run. Its id is unknown. Nothing ran. Calling the tool again is safe.
+A run whose record was pruned also gets the unknown-id error, but its command may have run. The model must look in
+`cg_list`, by command and start time, before it calls again. A second call can run the command twice.
+
+After an `/mcp` reconnect, and after `claude --resume`, Claude Code asked the new server for the old id every 2 seconds.
+It reported the outcome as unknown after about 5 minutes. A server killed with no reconnect was not polled at all.
+
+Two settings keep a terminal call off tasks. The call is then synchronous, and its form has no deadline.
+`MCP_SDK_GENERATION=v1` runs the v2 runtime in compatibility mode. Every server then connects on the earlier handshake.
+The mode also keeps weaker sign-in checks. An MCP OAuth sign-in continues when the authorization response names an
+unexpected issuer. Token requests can go to a non-local `http://` endpoint. `MCP_PROTOCOL_NEGOTIATION=legacy` stops
+Claude Code from asking any server about revision 2026-07-28. Other servers then lose MCP tasks and notification
+streams. With either setting, a call came through at protocol 2025-11-25 with no per-request capabilities and no task.
+The costs come from Claude Code's docs, read on 2026-12-21.
+
+`CLAUDE_CODE_DISABLE_MCP_TASK_BACKGROUND=1` and `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS` are not a way off tasks. They make
+Claude wait for the call. With the first set to 1 and the second set to 15000, a call whose task form was open stayed in
+the foreground for 59 seconds, past the 15 second threshold. Esc in the form then answered `cancel`. The call then
+returned its result to the model. The whole 5 minutes was not watched. A value of 0 was not measured. No call but an
+approval form was measured.
+
+A `claude -p` run on stream-json, and an Agent SDK session, send the terminal's per-request capabilities when
+`CLAUDE_AUTO_BACKGROUND_TASKS=1` is set. Claude Code then cancels a task that asks a question, 1 to 2 milliseconds after
+its first poll. It never calls `onElicitation`. Nothing runs. No request field tells these surfaces from the terminal,
+so cg offers the task there too. An approval on those surfaces needs an allow rule, or a session that can answer forms.
+Leaving `CLAUDE_AUTO_BACKGROUND_TASKS` unset is the switch that was measured. Those surfaces then list no extension. The
+synchronous form reaches `onElicitation`.
+
+VS Code and the desktop app were not measured. Their per-request capabilities are not recorded, and neither is a switch
+for them. A task-backed approval there may be cancelled at once, and then nothing runs. Also not measured are what
+Claude Code tells the model after a cancel, a live pool form, a live expiry, the real mod's `tool.call` hook, and the
+two off-task switches outside a terminal. The 5 minutes rests on tests with a fake clock.
+
+Claude Code 2.1.304, 2.1.316, and 2.1.323 each followed a probe task, observed on 2026-12-21. In 2.1.323, Esc in the
+form answers `cancel`, so the user cannot defer the form. Builds below 2.1.304 were not measured.
 
 ### Remembering for the Claude Code session
 
@@ -1391,8 +1522,9 @@ cg rule rm deny --kind prefix -- go test
 
 A client that drives `cg rule` or reads a refusal from `cg_run` or `cg_run_many` can depend on what follows. The
 version rule is the same for both surfaces. A change that renames or removes a field, a state, a section, a layer
-label, or a reason code is breaking, and bumps `version`. A field added to an object does not bump it. A client
-ignores fields it does not know.
+label, or a reason code is breaking, and bumps `version`. A field added to an object does not bump it. A reason code
+added to the list does not bump it either. A client ignores fields it does not know. It treats a reason code it does
+not know as a refusal it cannot classify.
 
 `cg rule -o json` payloads carry `"version": 1` as their first field. The version covers the three payloads, the
 `files` and `elsewhere` objects inside them, and the flags that `add` and `rm` take.
@@ -1487,7 +1619,9 @@ cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["ech
 - `reason` is one of these codes. A client treats a code it does not know as a refusal it cannot classify.
   - `declined` means the user declined or cancelled an approval prompt. `argvs` lists the declined commands. The text
     above the trailer tells the two apart. A cancelled prompt reads as dismissed without an answer, since the user
-    may be away rather than saying no.
+    may be away rather than saying no. In a task, a decline beside a prompt that has no
+    answer yet also ends the call as `declined`. `argvs` lists the declined commands, and the text names the commands
+    left unanswered.
   - `deny` means a deny rule matched.
   - `restrict` means a restrict rule matched and no allow rule did.
   - `unsafe_env` means the env override sets a variable that no rule permits.
@@ -1496,11 +1630,17 @@ cg-refusal: {"version":1,"reason":"declined","argv":["echo","hi"],"argvs":[["ech
   - `sandbox_declined` means the user would not let a command run without its sandbox, and no plain command was
     declined. When a call has both kinds of decline, the code is `declined` and `argvs` lists the plain ones.
   - `stale` means an approval no longer describes the call. The nonce is unknown or expired, the call or the rules
-    changed, or the client left a prompt unanswered. Call the tool again to be prompted afresh. When one prompt is
-    unanswered and another was declined, the refusal is `stale`, and the declined commands appear in neither its
-    text nor its `argvs`.
+    changed, or a client on the synchronous flow left a prompt unanswered. Call the tool again to be prompted afresh.
+    On the synchronous flow, when one prompt is unanswered and another was declined, the refusal is `stale`, and the
+    declined commands appear in neither its text nor its `argvs`. In a task that case is `declined`.
+  - `unanswered` means the user did not answer an approval task by its deadline, and nothing ran. `argvs` lists the
+    commands that had no answer. Unlike `stale`, it never invites a retry. The text says to ask the user before calling
+    again, since a user who is away would only get the same prompt stacked. It is not a decline.
   - `tie` means equally specific allow rules disagree about the command.
   - `internal` means cg failed. It is never a statement about the command.
+- A task delivers its refusal as the task's result. The refusal reaches the model as a task notification, and it may not
+  reach a `tool.call` hook. Under Claude Code 2.1.354, observed on 2026-12-21, a stand-in `tool.call` hook saw only
+  Claude Code's text that the call started a server-side task, and never the task's result. The real mod was not run.
 - An error that is not a refusal has no trailer. That covers a bad argument, a failure after the command was
   allowed, a result that reports a start error, the errors of `cg_check` and the verdict text it returns, and a
   protocol error from a failed prompt.
