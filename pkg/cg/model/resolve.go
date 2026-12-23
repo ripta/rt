@@ -230,64 +230,6 @@ func NewLsCommand() *cobra.Command {
 	return c
 }
 
-type lsRow struct {
-	id        string
-	mtime     time.Time
-	meta      *Meta
-	debug     *StartDebug
-	start     *StartInfo
-	abandoned bool
-	unknown   bool
-	pool      *PoolManifest
-	poolState string
-	memberOf  string
-	cwd       string
-	sessionID string
-}
-
-// state reports the row's canonical state label for --state filtering. A
-// pool row reports its own pool state, which already uses the same
-// running/finished/abandoned vocabulary. lsRowValues's displayed STATE column
-// matches this value, except a pool row's is prefixed with "pool:".
-func (r lsRow) state() string {
-	switch {
-	case r.pool != nil:
-		return r.poolState
-	case r.debug != nil:
-		return RunStateFailed
-	case r.meta != nil:
-		return RunStateFinished
-	case r.unknown:
-		return RunStateUnknown
-	case r.abandoned:
-		return RunStateAbandoned
-	default:
-		return RunStateRunning
-	}
-}
-
-// filterStartTime returns the timestamp --since/--before compares this row
-// against, and whether one is available. Pool, finished, and start-failed
-// rows carry a precise recorded StartedAt. Running and abandoned rows do too
-// when start.json survived. Everything else falls back to the directory's
-// mtime, the same approximate source formatLsRow already uses for display.
-func (r lsRow) filterStartTime() (time.Time, bool) {
-	switch {
-	case r.pool != nil:
-		return r.pool.StartedAt, true
-	case r.debug != nil:
-		return r.debug.StartedAt, true
-	case r.meta != nil:
-		return r.meta.StartedAt, true
-	case r.start != nil:
-		return r.start.StartedAt, true
-	case !r.mtime.IsZero():
-		return r.mtime, true
-	default:
-		return time.Time{}, false
-	}
-}
-
 func (opts *lsOptions) run(cmd *cobra.Command, args []string) error {
 	switch {
 	case opts.Pool == "", opts.Pool == lsPoolNone, opts.Pool == lsPoolAny, IsValidRunID(opts.Pool):
@@ -295,7 +237,6 @@ func (opts *lsOptions) run(cmd *cobra.Command, args []string) error {
 		fmt.Fprintf(cmd.ErrOrStderr(), "invalid --pool %q: want a pool ID, none, or any\n", opts.Pool)
 		return &ExitError{Code: 2}
 	}
-	memberMode := opts.Pool != "" && opts.Pool != lsPoolNone && opts.Pool != lsPoolAny
 
 	switch opts.State {
 	case lsStateAll, RunStateFinished, RunStateRunning, RunStateFailed, RunStateAbandoned, RunStateUnknown:
@@ -355,138 +296,19 @@ func (opts *lsOptions) run(cmd *cobra.Command, args []string) error {
 		return &ExitError{Code: 2}
 	}
 
-	root := CaptureRoot()
-	entries, err := ReadCaptureRoot()
+	rows, err := ListRunRows(RunFilter{
+		Pool:      opts.Pool,
+		State:     opts.State,
+		ExitCode:  exitFilter,
+		Time:      timeFilter,
+		Cwd:       cwdFilter,
+		SessionID: opts.SessionID,
+	})
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("reading capture root: %w", err)
-	}
-
-	rows := make([]lsRow, 0, len(entries))
-	poolDirs := make(map[string]bool)
-	for _, e := range entries {
-		name := e.Name()
-		if !e.IsDir() || !IsValidRunID(name) {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-		row := lsRow{id: name, mtime: info.ModTime()}
-		dir := filepath.Join(root, name)
-		if m, err := ReadMeta(dir); err == nil {
-			row.meta = m
-			row.memberOf = m.Pool
-			row.cwd = m.Cwd
-			row.sessionID = m.SessionID
-		} else if p, err := ReadPoolManifest(dir); err == nil {
-			row.pool = p
-			row.poolState = PoolState(dir, p)
-			row.cwd = p.Cwd
-			row.sessionID = p.SessionID
-			poolDirs[name] = true
-		} else if d, err := ReadStartDebug(dir); err == nil {
-			row.debug = d
-			row.memberOf = d.Pool
-			row.cwd = d.Cwd
-			row.sessionID = d.SessionID
-		} else {
-			hasLock := LockFileExists(dir)
-			row.abandoned = RunLockReleased(dir)
-			if s, err := ReadStartInfo(dir); err == nil {
-				row.start = s
-				row.memberOf = s.Pool
-				row.cwd = s.Cwd
-				row.sessionID = s.SessionID
-			}
-			row.unknown = !hasLock && row.start == nil
-		}
-		rows = append(rows, row)
-	}
-
-	// Collapse before truncating so a big pool cannot bury the listing. A
-	// member whose pool dir is gone is an orphan and counts as standalone.
-	kept := rows[:0]
-	for _, r := range rows {
-		switch {
-		case memberMode:
-			if r.memberOf != opts.Pool {
-				continue
-			}
-		case opts.Pool == lsPoolAny:
-		case opts.Pool == lsPoolNone:
-			if r.pool != nil || (r.memberOf != "" && poolDirs[r.memberOf]) {
-				continue
-			}
-		default:
-			if r.pool == nil && r.memberOf != "" && poolDirs[r.memberOf] {
-				continue
-			}
-		}
-		kept = append(kept, r)
-	}
-	rows = kept
-
-	if memberMode && len(rows) == 0 && !poolDirs[opts.Pool] {
-		return fmt.Errorf("unknown pool id: %s", opts.Pool)
-	}
-
-	if opts.State != lsStateAll {
-		kept = rows[:0]
-		for _, r := range rows {
-			if r.state() == opts.State {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	if exitFilter != nil {
-		kept = rows[:0]
-		for _, r := range rows {
-			switch {
-			case r.pool != nil:
-				kept = append(kept, r) // pool summary rows always pass through
-			case r.meta != nil && exitFilter.Match(r.meta.ExitCode):
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	if since != nil || before != nil {
-		kept = rows[:0]
-		for _, r := range rows {
-			if t, ok := r.filterStartTime(); ok && timeFilter.Match(t) {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	if cwdFilter != nil {
-		kept = rows[:0]
-		for _, r := range rows {
-			if cwdFilter.Match(r.cwd) {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
-	}
-
-	// A plain equality match on the row's own session, spanning standalone and
-	// pool rows. An unmatched session lists nothing rather than erroring.
-	if opts.SessionID != "" {
-		kept = rows[:0]
-		for _, r := range rows {
-			if r.sessionID == opts.SessionID {
-				kept = append(kept, r)
-			}
-		}
-		rows = kept
+		return err
 	}
 
 	sort.Slice(rows, func(i, j int) bool {
@@ -629,29 +451,7 @@ func lsRowValues(r lsRow, now time.Time) (state, exit, runtime, system, user, co
 // tab embedded in an argument can't split the row across physical lines or
 // misalign the tabwriter's columns.
 func formatLsCommand(cmd []string) string {
-	return escapeLsControlChars(EscapeArgs(cmd))
-}
-
-// escapeLsControlChars replaces literal backslash, newline, carriage return,
-// and tab bytes in s with their two-character escapes, backslash first so the
-// escapes it introduces aren't themselves re-escaped.
-func escapeLsControlChars(s string) string {
-	var b strings.Builder
-	for _, r := range s {
-		switch r {
-		case '\\':
-			b.WriteString(`\\`)
-		case '\n':
-			b.WriteString(`\n`)
-		case '\r':
-			b.WriteString(`\r`)
-		case '\t':
-			b.WriteString(`\t`)
-		default:
-			b.WriteRune(r)
-		}
-	}
-	return b.String()
+	return escapeControlChars(EscapeArgs(cmd))
 }
 
 // formatPoolCounts renders a pool's member tally, like "6 runs: 4 ok, 1

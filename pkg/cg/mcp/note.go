@@ -107,13 +107,7 @@ func handleNoteKeys(_ context.Context, _ *mcpsdk.CallToolRequest, _ noteKeysInpu
 }
 
 func handleNoteList(_ context.Context, _ *mcpsdk.CallToolRequest, in noteListInput) (*mcpsdk.CallToolResult, noteListOutput, error) {
-	limit := in.Limit
-	if limit <= 0 {
-		limit = defaultListLimit
-	}
-	if limit > maxListLimit {
-		limit = maxListLimit
-	}
+	limit := clampListLimit(in.Limit)
 
 	opts := model.ListNoteOptions{Key: in.Key, Limit: limit}
 	if in.Value != nil {

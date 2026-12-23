@@ -376,7 +376,7 @@ func writeNotes(w io.Writer, notes []Note, asJSON bool) error {
 // key=value tags, followed by the message indented two spaces, then a blank
 // line separating it from the next note.
 func formatNote(w io.Writer, n Note) error {
-	header := fmt.Sprintf("%s  %s", n.ID, n.CreatedAt.UTC().Format(time.RFC3339))
+	header := fmt.Sprintf("%s  %s", escapeControlChars(n.ID), n.CreatedAt.UTC().Format(time.RFC3339))
 	if tags := formatNoteKeys(n.Keys); tags != "" {
 		header += "  " + tags
 	}
@@ -393,11 +393,18 @@ func formatNote(w io.Writer, n Note) error {
 }
 
 // formatNoteKeys renders a note's keys as space-separated key=value pairs sorted
-// by key, so the output is deterministic.
+// by key, so the output is deterministic. Each pair is escaped, since a tag is
+// stored data and must not write control bytes to the terminal.
 func formatNoteKeys(keys map[string]string) string {
-	if len(keys) == 0 {
-		return ""
+	pairs := noteKeyPairs(keys)
+	for i, p := range pairs {
+		pairs[i] = escapeControlChars(p)
 	}
+	return strings.Join(pairs, " ")
+}
+
+// noteKeyPairs returns a note's keys as key=value strings sorted by key.
+func noteKeyPairs(keys map[string]string) []string {
 	names := make([]string, 0, len(keys))
 	for k := range keys {
 		names = append(names, k)
@@ -406,7 +413,7 @@ func formatNoteKeys(keys map[string]string) string {
 
 	pairs := make([]string, 0, len(names))
 	for _, k := range names {
-		pairs = append(pairs, fmt.Sprintf("%s=%s", k, keys[k]))
+		pairs = append(pairs, k+"="+keys[k])
 	}
-	return strings.Join(pairs, " ")
+	return pairs
 }

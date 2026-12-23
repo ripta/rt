@@ -341,6 +341,98 @@ These pool records are internal. `cg stats` and `cg_stats` do not show them.
 They feed two things. One is the `cg_run_many` auto timeout. The other is the
 `history` object, with `source: "pool"`, on a timed-out response.
 
+`cg search` finds the runs and notes that hold a string. One call searches every
+run's captured stdout and stderr, every run's command line, and every note's
+message and tags. It answers "which run printed this", which `cg grep` cannot,
+since `cg grep` takes one run ID.
+
+```
+cg search (--text STRING | --pattern REGEX) [flags]
+```
+
+| Flag | Default | Meaning |
+|------|---------|---------|
+| `--text STRING` | none | A fixed string to find. Use exactly one of `--text` and `--pattern`. |
+| `--pattern REGEX` | none | An RE2 regular expression to find. |
+| `-i`, `--ignore-case` | off | Fold case, as `cg grep` does. |
+| `--since TIME`, `--before TIME` | none | Bound runs by start time and notes by creation time. Same grammar as `cg ls`. |
+| `--session-id`, `--state`, `--exit-code`, `--cwd`, `--pool` | none | The `cg ls` filters. They test each pool member's own fields. An unset `--pool` means `any`. |
+| `-n`, `--limit N` | `20` | Return at most N records. `0` or a negative number means unlimited. |
+| `-o`, `--output` | `table` | `table` or `json`. |
+
+The result holds one record for each place that matched, never the matching
+lines. A record names the run or note, the place, a count, and a preview. The
+preview is the first match on one line, cut to 100 characters with `…`. A run
+yields up to three records, in the order `command`, `stdout`, `stderr`. A note
+yields up to two, in the order `message`, `tags`. Use `cg grep ID` on a run to
+see every match in it.
+
+| Place | The count is |
+|-------|--------------|
+| `stdout`, `stderr` | The matching lines, as `cg grep` counts them. |
+| `command` | The non-overlapping matches in the form that matched. |
+| `message` | The matching lines of the note, and at least 1. |
+| `tags` | The matching tags. A tag that matches in both forms counts once. |
+
+A command line matches in two forms. The first is the text `cg ls` shows, with
+each argument shell-quoted, so a command pasted from `cg ls` finds its run. The
+second is the arguments joined by single spaces, so `go test` finds `go test
+./...`. When both match, the `cg ls` form gives the count and the preview. A
+run that failed to start matches on its command line only. A note's message
+matches when `cg note grep` would match it. A tag matches as its value alone,
+which keeps `^b96db30` working, or as the `key=value` text that `cg note ls`
+prints.
+
+Records are ordered newest first, merged across runs and notes. A run orders by
+its start time, or by its directory's modification time when it recorded none.
+A note orders by its creation time. Search has no default time bound. A search
+with no `--since` reads every run and note, and a string that nothing printed
+reads them all.
+
+`--limit` counts records, not runs. One run can take three slots and one note
+two. Search stops once it has that many. `truncated` means the scan stopped at
+`--limit` with something left unscanned, so more records may or may not exist.
+The last run can be partial. The table form says so on stderr and names
+`--limit`. The JSON form carries `truncated` beside the records.
+
+A note has no session, state, exit code, working directory, or pool. A search
+that narrows by `--session-id`, `--state`, `--exit-code`, `--cwd`, or `--pool`,
+including `--pool none`, returns no notes. `--state all` and `--pool any` narrow
+nothing. A search for notes alone is `cg note grep`.
+
+Search skips a stream that is gone, since its run can be pruned mid-scan, and a
+stream that is not a regular file, such as a symlink. Any other failure to open
+or read a stream ends the search with an error, so it never reads as no match.
+
+The table escapes every control character and every byte that is not valid
+UTF-8 in text drawn from a run or a note, so captured output cannot write
+escape sequences to the terminal. `cg ls`, `cg stats`, and `cg note ls` escape
+the same way. In JSON, a preview with invalid UTF-8 shows U+FFFD.
+
+```
+❯ cg search --text 'connection refused' --since 1d
+KIND   ID       PLACE     COUNT   DETAIL          PREVIEW
+run    7QXM2K   stderr    3       -               dial tcp 127.0.0.1:5432: connection refused
+note   D2BHTQ   message   1       branch=cg5      db was down: connection refused until 14:02
+
+❯ cg search --pattern '^b96db30' -o json
+{
+  "records": [
+    {
+      "kind": "note",
+      "id": "7M3XQA",
+      "place": "tags",
+      "count": 1,
+      "preview": "git_commit=b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6",
+      "keys": {
+        "git_commit": "b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6"
+      }
+    }
+  ],
+  "truncated": false
+}
+```
+
 `cg note` records free-form memos that outlive a single run. A note carries an
 ID, a required message, an optional set of `key=value` tags, and a creation
 timestamp. Notes persist under `$TMPDIR/cg/notes/` and are shared with the
@@ -435,7 +527,7 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers nineteen tools. It also registers two diagnostic probes
+The server registers twenty tools. It also registers two diagnostic probes
 that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 
 | Tool | Purpose |
@@ -452,6 +544,7 @@ that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 | `cg_stdout` | Fetch captured stdout with byte limits and head/tail windowing. |
 | `cg_stderr` | Fetch captured stderr with byte limits and head/tail windowing. |
 | `cg_grep` | Search captured output and return matching lines. |
+| `cg_search` | Find the runs and notes that hold a string, across every run's output, command line, and every note, as `cg search -o json` does. |
 | `cg_prune` | Evict runs by count or age. |
 | `cg_stats` | Report how long earlier runs of a command took, as `cg stats -o json` does. |
 | `cg_note_add` | Record a free-form note with an optional set of `key=value` tags. Reports a key that no other note carries, with the keys in use. |
@@ -464,9 +557,9 @@ Sharing depends on both sides resolving the same `TMPDIR`. A sandboxed shell,
 such as Claude Code's Bash tool, usually gets its own `TMPDIR` while the MCP
 server keeps the user's. `cg_info` reports the server's `capture_root`. Setting
 `TMPDIR` to its parent lets the CLI read the server's runs, so an agent can
-script `cg meta`, `cg grep`, and `cg wait` over many runs and keep their output
-out of its context. The sandbox usually blocks writes there, so start runs with
-`cg_run` or `cg_run_many`.
+script `cg meta`, `cg grep`, `cg search -o json`, and `cg wait` over many runs
+and keep their output out of its context. The sandbox usually blocks writes
+there, so start runs with `cg_run` or `cg_run_many`.
 
 The notes store is shared the same way capture runs are. A note written with
 `cg note add` is visible to `cg_note_list`, and a note written by `cg_note_add`

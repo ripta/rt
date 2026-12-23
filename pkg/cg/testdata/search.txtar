@@ -1,0 +1,43 @@
+env TMPDIR=$WORK
+
+# Run a command that prints the needle, and record a note that holds it too.
+exec cg run --capture -- sh -c 'echo needle in stdout; echo needle in stderr >&2'
+exec cg note add 'a note about the needle' -k commit=abc123
+
+# The table lists the run's three places and the note's message.
+exec cg search --text needle
+stdout 'run +[0-9A-Z]{6} +command +2 '
+stdout 'run +[0-9A-Z]{6} +stdout +1 .*needle in stdout'
+stdout 'run +[0-9A-Z]{6} +stderr +1 .*needle in stderr'
+stdout 'note +[0-9A-Z]{6} +message +1 .*a note about the needle'
+! stderr .
+
+# A tag value alone finds the note, whatever its key.
+exec cg search --pattern '^abc'
+stdout 'note +[0-9A-Z]{6} +tags +1 .*commit=abc123'
+! stdout 'run '
+
+# A run-only filter returns no notes.
+exec cg search --text needle --state finished
+stdout 'run '
+! stdout 'note '
+
+# JSON carries the records and truncated.
+exec cg search --text needle -o json --limit 1
+stdout '"truncated": true'
+stdout '"kind": "note"'
+
+# --limit cuts the table and names itself on stderr.
+exec cg search --text needle --limit 1
+stderr '--limit 1'
+
+# No match exits 0 with only the header.
+exec cg search --text no-such-string
+stdout '^KIND'
+! stderr .
+
+# A bad flag value exits 2.
+! exec cg search --text needle --state bogus
+stderr 'invalid --state'
+! exec cg search
+stderr 'exactly one of text or pattern'
