@@ -1286,7 +1286,11 @@ this.
 - `npx`, `npm exec`, and `npm x` take one or more `--package=PKG`. An empty
   package is rejected.
 - `direnv exec` takes any one token as the directory. cg never checks it as a
-  path. A token that names a file makes `direnv` run that file.
+  path. A token that names a file makes `direnv` run that file. cg does not read
+  that file's name as a program either. With `[direnv, exec, ./docker, exec, web]`
+  and a sandboxed `ls` rule, `direnv exec ./docker exec web ls` runs under the
+  sandbox. If `./docker` is the docker CLI, `ls` runs in the container, where the
+  sandbox does not reach.
 - `tmux new-session` takes any tokens that start with `-`, then `--`. Attach each
   flag's value to it, such as `-sname`.
 - `nsenter` takes long options only, at least one of them `--name=value`, then
@@ -1372,15 +1376,16 @@ catches these.
 For allow rules, a failed rule counts for nothing, with one exception. It refuses
 the call when both of these hold.
 
-- Had it passed, cg would have peeled through it. No other wrapper rule that
-  matches the same command, failed or not, is preferred over it.
-- It leads to a command whose rule names a sandbox, and without the failed rule
-  the call does not run under that same sandbox.
+- It leads to a command whose rule names a sandbox.
+- No wrapper rule that matches the same command and passes is at least as long.
 
 The refusal keeps that command from leaving its sandbox, and it holds in every
-mode. Sandboxes are compared by name. An allow rule that outranks the chain still
-decides. A call that is refused for an `env` name without the failed rule keeps
-that refusal.
+mode. An allow rule that outranks the chain still decides. The chain ranks as it
+would had the rule passed.
+
+cg does not ask what the file would do without the failed rule. So a shorter
+wrapper rule, or a broader allow that does not outrank the chain, lifts nothing,
+even when it names the same sandbox. Fix the rule that `cg check` names.
 
 #### When the load rejects a rule
 

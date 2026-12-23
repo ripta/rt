@@ -194,12 +194,12 @@ var matchTimeTests = []matchTimeTest{
 		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipContract},
 	},
 	{
-		name:  "a faulted rule yields to a broader allow that names the same sandbox",
+		name:  "a faulted rule refuses beside a broader allow that names the same sandbox",
 		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "sandboxed nice"},
 		argv:  "nice ./mywatch ls",
 		links: map[string]string{"./mywatch": "/usr/bin/watch"},
 		modes: bothModes,
-		want:  DecisionRun, wantSandbox: "go", wantSkips: []SkipReason{SkipContract},
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipContract},
 	},
 	{
 		name:  "a shorter faulted rule yields to a longer sound rule",
@@ -226,12 +226,60 @@ var matchTimeTests = []matchTimeTest{
 		want:  DecisionRefuse, wantLost: true,
 	},
 	{
-		name:  "a faulted inner layer yields to an outer allow that names the same sandbox",
+		name:  "a faulted inner layer refuses under an outer allow that names the same sandbox",
 		rules: []string{"wrapper nice", "wrapper ./mywatch", "sandboxed ls", "sandboxed nice"},
 		argv:  "nice ./mywatch ls",
 		links: map[string]string{"./mywatch": "/usr/bin/watch"},
 		modes: bothModes,
-		want:  DecisionRun, wantSandbox: "go",
+		want:  DecisionRefuse, wantLost: true,
+	},
+
+	{
+		name: "an outranking allow decides over a faulted chain though the shorter rule would not",
+		rules: []string{
+			"wrapper nice ./mywatch", "wrapper nice", "sandboxed ls", "boxed nice ./mywatch ls -l",
+			"./mywatch ls -l x",
+		},
+		argv:  "nice ./mywatch ls -l x",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "lint",
+	},
+	{
+		name: "a second faulted rule does not hide the refusal of the first",
+		rules: []string{
+			"wrapper nice ./mywatch env", "wrapper nice", "wrapper ./mywatch", "sandboxed ls", "boxed env ls",
+			"sandboxed nice",
+		},
+		argv:  "nice ./mywatch env ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true,
+	},
+	{
+		name:  "two faulted rules on separate layers refuse",
+		rules: []string{"wrapper nice", "wrapper ./mywatch", "wrapper ./myssh", "sandboxed ls", "sandboxed nice"},
+		argv:  "nice ./mywatch ./myssh ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch", "./myssh": "/usr/bin/ssh"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true,
+	},
+	{
+		name: "an allow ranked between a shorter chain and a faulted one does not decide",
+		rules: []string{
+			"wrapper nice", "wrapper nice ./mywatch", "sandboxed ./mywatch", "sandboxed ls -l", "boxed nice ./mywatch ls",
+		},
+		argv:  "nice ./mywatch ls -l",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true,
+	},
+	{
+		name:  "a tmux rule faulted for a split command refuses a sandboxed command",
+		rules: []string{"wrapper tmux new-session --", "sandboxed make"},
+		argv:  "tmux new-session -- make ; run-shell x",
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipRereads},
 	},
 
 	{
