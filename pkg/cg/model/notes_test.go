@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -339,5 +340,152 @@ func TestGrepNotesRequiresExactlyOneMode(t *testing.T) {
 	}
 	if _, err := GrepNotes(GrepNoteOptions{Text: "a", Pattern: "b"}); err == nil {
 		t.Error("GrepNotes() with both text and pattern = nil error, want rejection")
+	}
+}
+
+const (
+	noteCommitB96 = "b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6"
+	noteCommitF9B = "f9be28f0a1b2c3d4e5f60718293a4b5c6d7e8f90"
+)
+
+// seedDriftedNotes seeds notes whose writers disagreed on the key name for a commit, plus notes
+// whose values share a prefix.
+func seedDriftedNotes(t *testing.T) {
+	t.Helper()
+
+	base := time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC)
+	seedNote(t, Note{ID: "AAAAAA", CreatedAt: base, Keys: map[string]string{"commit": noteCommitB96}, Message: "a"})
+	seedNote(t, Note{ID: "BBBBBB", CreatedAt: base.Add(time.Minute), Keys: map[string]string{"git_commit": noteCommitB96}, Message: "b"})
+	seedNote(t, Note{ID: "CCCCCC", CreatedAt: base.Add(2 * time.Minute), Keys: map[string]string{"commit": noteCommitF9B}, Message: "c"})
+	seedNote(t, Note{ID: "DDDDDD", CreatedAt: base.Add(3 * time.Minute), Keys: map[string]string{"pr": "12"}, Message: "d"})
+	seedNote(t, Note{ID: "EEEEEE", CreatedAt: base.Add(4 * time.Minute), Keys: map[string]string{"pr": "123"}, Message: "e"})
+	seedNote(t, Note{ID: "FFFFFF", CreatedAt: base.Add(5 * time.Minute), Message: "f"})
+}
+
+func noteIDs(notes []Note) string {
+	ids := make([]string, len(notes))
+	for i, n := range notes {
+		ids[i] = n.ID
+	}
+	return strings.Join(ids, ",")
+}
+
+type listNotesValueTest struct {
+	name string
+	opts ListNoteOptions
+	want string
+}
+
+var listNotesValueTests = []listNotesValueTest{
+	{name: "value alone finds it under any key", opts: ListNoteOptions{Value: noteCommitB96, HasValue: true}, want: "BBBBBB,AAAAAA"},
+	{name: "value alone is exact", opts: ListNoteOptions{Value: "12", HasValue: true}, want: "DDDDDD"},
+	{name: "value alone with no match is empty", opts: ListNoteOptions{Value: "b96db30", HasValue: true}, want: ""},
+	{name: "key with value stays exact", opts: ListNoteOptions{Key: "pr", Value: "12", HasValue: true}, want: "DDDDDD"},
+	{name: "prefix alone finds a short value under any key", opts: ListNoteOptions{ValuePrefix: "b96db30"}, want: "BBBBBB,AAAAAA"},
+	{name: "prefix with key tests only that key", opts: ListNoteOptions{Key: "commit", ValuePrefix: "b96db30"}, want: "AAAAAA"},
+	{name: "prefix with key matches longer values", opts: ListNoteOptions{Key: "pr", ValuePrefix: "12"}, want: "EEEEEE,DDDDDD"},
+	{name: "prefix with no match is empty", opts: ListNoteOptions{ValuePrefix: "zzz"}, want: ""},
+}
+
+// TestListNotesValueFilter proves a value filter is honored with no key, and that a prefix is
+// opt-in. A value with no key used to be dropped, so the call returned every note and hid that the
+// filter never ran.
+func TestListNotesValueFilter(t *testing.T) {
+	for _, tt := range listNotesValueTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			seedDriftedNotes(t)
+
+			notes, err := ListNotes(tt.opts)
+			if err != nil {
+				t.Fatalf("ListNotes() error = %v", err)
+			}
+			if got := noteIDs(notes); got != tt.want {
+				t.Errorf("ListNotes() = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestListNotesRejectsValueAndPrefix(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	_, err := ListNotes(ListNoteOptions{Value: "12", HasValue: true, ValuePrefix: "1"})
+	if !errors.Is(err, ErrNoteValueFilterConflict) {
+		t.Errorf("ListNotes(value and prefix) = %v, want ErrNoteValueFilterConflict", err)
+	}
+}
+
+func TestListNoteKeys(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	empty, err := ListNoteKeys()
+	if err != nil {
+		t.Fatalf("ListNoteKeys() on a missing root error = %v", err)
+	}
+	if len(empty) != 0 {
+		t.Errorf("ListNoteKeys() on a missing root = %+v, want none", empty)
+	}
+
+	seedDriftedNotes(t)
+
+	got, err := ListNoteKeys()
+	if err != nil {
+		t.Fatalf("ListNoteKeys() error = %v", err)
+	}
+
+	want := []NoteKeyCount{{Key: "commit", Notes: 2}, {Key: "pr", Notes: 2}, {Key: "git_commit", Notes: 1}}
+	if !slices.Equal(got, want) {
+		t.Errorf("ListNoteKeys() = %+v, want %+v", got, want)
+	}
+}
+
+// TestAddNoteReportsNewKeys proves an add names the keys no other note carried, beside the keys in
+// use, and that neither reaches the stored file.
+func TestAddNoteReportsNewKeys(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	added, err := AddNote("drifted", map[string]string{"commit": noteCommitB96, "sha": noteCommitB96, "branch": "develop"})
+	if err != nil {
+		t.Fatalf("AddNote() error = %v", err)
+	}
+	if want := []string{"branch", "sha"}; !slices.Equal(added.NewKeys, want) {
+		t.Errorf("NewKeys = %v, want %v", added.NewKeys, want)
+	}
+
+	wantInUse := []NoteKeyCount{{Key: "commit", Notes: 2}, {Key: "pr", Notes: 2}, {Key: "git_commit", Notes: 1}}
+	if !slices.Equal(added.KeysInUse, wantInUse) {
+		t.Errorf("KeysInUse = %+v, want %+v", added.KeysInUse, wantInUse)
+	}
+
+	data, err := os.ReadFile(filepath.Join(NotesRoot(), added.ID+noteFileSuffix))
+	if err != nil {
+		t.Fatalf("reading stored note: %v", err)
+	}
+	if strings.Contains(string(data), "new_keys") || strings.Contains(string(data), "keys_in_use") {
+		t.Errorf("stored note carries the key report:\n%s", data)
+	}
+
+	known, err := AddNote("known", map[string]string{"commit": noteCommitF9B, "sha": "x"})
+	if err != nil {
+		t.Fatalf("AddNote() error = %v", err)
+	}
+	if len(known.NewKeys) != 0 || len(known.KeysInUse) != 0 {
+		t.Errorf("add with keys in use reported NewKeys = %v, KeysInUse = %+v, want neither", known.NewKeys, known.KeysInUse)
+	}
+}
+
+func TestAddNoteCapsKeysInUse(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	seedNote(t, Note{ID: "AAAAAA", CreatedAt: time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC), Keys: manyKeys(maxKeysInUseReported + 5), Message: "many"})
+
+	added, err := AddNote("fresh", map[string]string{"fresh": ""})
+	if err != nil {
+		t.Fatalf("AddNote() error = %v", err)
+	}
+	if len(added.KeysInUse) != maxKeysInUseReported {
+		t.Errorf("len(KeysInUse) = %d, want %d", len(added.KeysInUse), maxKeysInUseReported)
 	}
 }

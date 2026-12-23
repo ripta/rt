@@ -29,12 +29,27 @@ const (
 	maxNoteValueLen     = 1024
 )
 
+// maxKeysInUseReported caps the keys an add names beside a new key. A note store can hold many
+// distinct keys, and the add response must stay small. ListNoteKeys returns them all.
+const maxKeysInUseReported = 20
+
+// NoteKeyGuidance names the keys a writer should prefer, and the form of each value. Two writers
+// that pick different names for one fact never find each other's notes by key, so both surfaces
+// show this one text.
+//
+// The keys are advice. The store accepts any key.
+const NoteKeyGuidance = "Recommended keys, when the fact is known: run (a cg run ID), commit (the full 40-character SHA), branch (the branch name), repo (the absolute path of the checkout root), pr (the pull request number). Any other key works."
+
 // ErrUnknownNoteID is returned by DeleteNote when no note with the given ID
 // exists in the store.
 var ErrUnknownNoteID = errors.New("unknown note id")
 
 // ErrEmptyNoteMessage is returned by AddNote when the message is empty.
 var ErrEmptyNoteMessage = errors.New("note message must not be empty")
+
+// ErrNoteValueFilterConflict is returned by ListNotes when a filter asks for an exact value and a
+// value prefix at once.
+var ErrNoteValueFilterConflict = errors.New("a note filter takes an exact value or a value prefix, not both")
 
 // NotesRoot returns the directory that holds all note files: $TMPDIR/cg/notes.
 func NotesRoot() string {
@@ -50,9 +65,28 @@ type Note struct {
 	Message   string            `json:"message"`
 }
 
+// NoteKeyCount is one key in use and the number of notes that carry it.
+type NoteKeyCount struct {
+	Key   string `json:"key"`
+	Notes int    `json:"notes"`
+}
+
+// AddedNote is what an add reports: the stored note, and any key it introduced.
+//
+// NewKeys lists the keys of this note that no other note carried, sorted. KeysInUse then names the
+// keys other notes carry, most used first, so the writer can see a near-duplicate such as commit
+// beside git_commit. Both are empty when every key was already in use. Neither is stored.
+type AddedNote struct {
+	Note
+
+	NewKeys   []string       `json:"new_keys,omitempty"`
+	KeysInUse []NoteKeyCount `json:"keys_in_use,omitempty"`
+}
+
 // AddNote validates message and keys, allocates an ID, and writes the note
-// atomically under NotesRoot. It returns the stored note.
-func AddNote(message string, keys map[string]string) (*Note, error) {
+// atomically under NotesRoot. It returns the stored note, and any key the note
+// introduced.
+func AddNote(message string, keys map[string]string) (*AddedNote, error) {
 	if message == "" {
 		return nil, ErrEmptyNoteMessage
 	}
@@ -63,11 +97,72 @@ func AddNote(message string, keys map[string]string) (*Note, error) {
 		return nil, err
 	}
 
-	n := &Note{CreatedAt: time.Now(), Keys: keys, Message: message}
-	if err := writeNote(n); err != nil {
+	added := &AddedNote{Note: Note{CreatedAt: time.Now(), Keys: keys, Message: message}}
+
+	// The counts are read before the write, so the new note never counts toward its own keys.
+	if len(keys) > 0 {
+		inUse, err := ListNoteKeys()
+		if err != nil {
+			return nil, err
+		}
+
+		added.NewKeys = newNoteKeys(keys, inUse)
+		if len(added.NewKeys) > 0 {
+			added.KeysInUse = inUse[:min(len(inUse), maxKeysInUseReported)]
+		}
+	}
+
+	if err := writeNote(&added.Note); err != nil {
 		return nil, err
 	}
-	return n, nil
+	return added, nil
+}
+
+// newNoteKeys returns the keys in keys that inUse does not name, sorted.
+func newNoteKeys(keys map[string]string, inUse []NoteKeyCount) []string {
+	known := make(map[string]struct{}, len(inUse))
+	for _, c := range inUse {
+		known[c.Key] = struct{}{}
+	}
+
+	var fresh []string
+	for k := range keys {
+		if _, ok := known[k]; !ok {
+			fresh = append(fresh, k)
+		}
+	}
+
+	sort.Strings(fresh)
+	return fresh
+}
+
+// ListNoteKeys returns every key in use with the number of notes that carry it, most used first
+// and then by key. A missing notes root yields an empty slice.
+func ListNoteKeys() ([]NoteKeyCount, error) {
+	notes, err := readNotes()
+	if err != nil {
+		return nil, err
+	}
+
+	byKey := make(map[string]int)
+	for _, n := range notes {
+		for k := range n.Keys {
+			byKey[k]++
+		}
+	}
+
+	counts := make([]NoteKeyCount, 0, len(byKey))
+	for k, c := range byKey {
+		counts = append(counts, NoteKeyCount{Key: k, Notes: c})
+	}
+
+	sort.Slice(counts, func(i, j int) bool {
+		if counts[i].Notes != counts[j].Notes {
+			return counts[i].Notes > counts[j].Notes
+		}
+		return counts[i].Key < counts[j].Key
+	})
+	return counts, nil
 }
 
 // validateNoteKeys enforces the key count and per-key/value length bounds.
@@ -160,12 +255,16 @@ func writeNoteFile(root, final string, n *Note) error {
 // ListNoteOptions filters and bounds a ListNotes call. Limit == 0 means no
 // limit; the surface layers apply their own caps before calling.
 type ListNoteOptions struct {
-	// Key, when non-empty, keeps only notes carrying this key.
+	// Key, when non-empty, keeps only notes carrying this key. A value filter then tests that
+	// key's value. With no Key, a value filter tests the value of every key.
 	Key string
-	// Value, when HasValue is true, additionally requires keys[Key] == Value.
+	// Value, when HasValue is true, requires a tested value to equal Value.
 	Value string
-	// HasValue selects value matching over key-existence matching.
+	// HasValue selects exact value matching.
 	HasValue bool
+	// ValuePrefix, when non-empty, requires a tested value to start with it. It cannot be
+	// combined with HasValue.
+	ValuePrefix string
 	// Limit caps the number of returned notes. Zero means unlimited.
 	Limit int
 }
@@ -175,6 +274,10 @@ type ListNoteOptions struct {
 // PruneRuns. Files that fail to parse are skipped so an in-flight reservation
 // does not surface as an error.
 func ListNotes(opts ListNoteOptions) ([]Note, error) {
+	if opts.HasValue && opts.ValuePrefix != "" {
+		return nil, ErrNoteValueFilterConflict
+	}
+
 	notes, err := readNotes()
 	if err != nil {
 		return nil, err
@@ -197,20 +300,33 @@ func ListNotes(opts ListNoteOptions) ([]Note, error) {
 	return filtered, nil
 }
 
-// noteMatchesFilter reports whether n satisfies the key filter in opts. An
-// empty Key matches every note.
+// noteMatchesFilter reports whether n satisfies the key and value filters in opts. With neither, it
+// matches every note.
 func noteMatchesFilter(n Note, opts ListNoteOptions) bool {
-	if opts.Key == "" {
+	if opts.Key != "" {
+		v, ok := n.Keys[opts.Key]
+		return ok && noteValueMatches(v, opts)
+	}
+
+	if !opts.HasValue && opts.ValuePrefix == "" {
 		return true
 	}
-	v, ok := n.Keys[opts.Key]
-	if !ok {
-		return false
+
+	for _, v := range n.Keys {
+		if noteValueMatches(v, opts) {
+			return true
+		}
 	}
+	return false
+}
+
+// noteValueMatches reports whether v satisfies the value filter in opts. With no value filter,
+// every value matches.
+func noteValueMatches(v string, opts ListNoteOptions) bool {
 	if opts.HasValue {
 		return v == opts.Value
 	}
-	return true
+	return strings.HasPrefix(v, opts.ValuePrefix)
 }
 
 // readNotes loads every parseable note under NotesRoot. A missing root is not

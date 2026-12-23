@@ -353,6 +353,30 @@ cap of 20, and `-k key` or `-k key=value` filters by tag. `cg note grep`
 searches message bodies with `--text` (a fixed string) or `--pattern` (an RE2
 regex). `cg note rm` deletes notes by ID.
 
+Any key works, and a filter matches a key name exactly. Two writers that name
+one fact differently, such as `commit` and `git_commit`, never find each
+other's notes by key. Three things keep that from hiding a note.
+
+The first is a short list of recommended keys. Use them when the fact is known:
+
+| Key | Value |
+|-----|-------|
+| `run` | A cg run ID. |
+| `commit` | The full 40-character SHA. |
+| `branch` | The branch name. |
+| `repo` | The absolute path of the checkout root. |
+| `pr` | The pull request number. |
+
+The second is `cg note keys`. It lists every key in use with its note count,
+most used first. `cg note add` also says on stderr when a note carries a key
+that no other note carries, and names the keys in use.
+
+The third is a filter by value alone. `cg note ls -k =value` keeps the notes
+that hold that exact value under any key. `--value-prefix` matches the start of
+a value instead, so a short SHA finds a note tagged with the full one. It tests
+the `-k key` when one is given, and every key otherwise. It cannot be combined
+with `-k key=value`.
+
 ```
 ❯ cg note add 'baseline suite green at HEAD' -k run=Q3F9K2 -k branch=cg5
 D2BHTQ
@@ -374,6 +398,19 @@ D2BHTQ  2026-07-13T02:18:15Z  branch=cg5 run=Q3F9K2
 ❯ cg note grep --text baseline
 D2BHTQ  2026-07-13T02:18:15Z  branch=cg5 run=Q3F9K2
   baseline suite green at HEAD
+
+❯ cg note keys
+NOTES  KEY
+    1  branch
+    1  run
+
+❯ cg note add 'bisect points here' -k git_commit=b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6
+note 7M3XQA: no other note carries the key "git_commit". Keys in use: branch (1), run (1). Run `cg note keys` for the full list.
+7M3XQA
+
+❯ cg note ls --value-prefix b96db30
+7M3XQA  2026-07-13T02:19:40Z  git_commit=b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6
+  bisect points here
 
 ❯ cg note rm D2BHTQ
 D2BHTQ
@@ -398,7 +435,8 @@ Or by hand in the MCP host config:
 }
 ```
 
-The server registers eighteen tools:
+The server registers nineteen tools. It also registers two diagnostic probes
+that the table leaves out, `cg_elicit_test` and `cg_task_test`.
 
 | Tool | Purpose |
 |------|---------|
@@ -416,8 +454,9 @@ The server registers eighteen tools:
 | `cg_grep` | Search captured output and return matching lines. |
 | `cg_prune` | Evict runs by count or age. |
 | `cg_stats` | Report how long earlier runs of a command took, as `cg stats -o json` does. |
-| `cg_note_add` | Record a free-form note with an optional set of `key=value` tags. |
-| `cg_note_list` | List notes newest-first, with an optional key filter and limit. |
+| `cg_note_add` | Record a free-form note with an optional set of `key=value` tags. Reports a key that no other note carries, with the keys in use. |
+| `cg_note_list` | List notes newest-first, with an optional limit and a filter by key, by exact value, or by value prefix. |
+| `cg_note_keys` | List the keys in use, with a note count for each. |
 | `cg_note_delete` | Delete a note by ID. |
 | `cg_note_grep` | Search note bodies and return whole matching notes. |
 

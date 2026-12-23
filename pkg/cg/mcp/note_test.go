@@ -31,7 +31,7 @@ func seedNote(t *testing.T, id string, createdAt time.Time, keys map[string]stri
 	}
 }
 
-func noteAdd(t *testing.T, in noteAddInput) note {
+func noteAdd(t *testing.T, in noteAddInput) noteAddOutput {
 	t.Helper()
 	_, out, err := handleNoteAdd(context.Background(), nil, in)
 	if err != nil {
@@ -316,5 +316,180 @@ func TestHandleNoteGrepRequiresExactlyOneQuery(t *testing.T) {
 	_, _, both := handleNoteGrep(context.Background(), nil, noteGrepInput{Text: "a", Pattern: "b"})
 	if both == nil {
 		t.Errorf("expected error when both text and pattern set")
+	}
+}
+
+const (
+	noteCommitB96 = "b96db30c4a1f0e7d2b3c4d5e6f708192a3b4c5d6"
+	noteCommitF9B = "f9be28f0a1b2c3d4e5f60718293a4b5c6d7e8f90"
+)
+
+// seedDriftedNotes seeds notes whose writers disagreed on the key name for a commit, plus notes
+// whose values share a prefix.
+func seedDriftedNotes(t *testing.T) {
+	t.Helper()
+
+	base := time.Date(2026, 7, 12, 10, 0, 0, 0, time.UTC)
+	seedNote(t, "AAAAAA", base, map[string]string{"commit": noteCommitB96}, "a")
+	seedNote(t, "BBBBBB", base.Add(time.Minute), map[string]string{"git_commit": noteCommitB96}, "b")
+	seedNote(t, "CCCCCC", base.Add(2*time.Minute), map[string]string{"commit": noteCommitF9B}, "c")
+	seedNote(t, "DDDDDD", base.Add(3*time.Minute), map[string]string{"pr": "12"}, "d")
+	seedNote(t, "EEEEEE", base.Add(4*time.Minute), map[string]string{"pr": "123"}, "e")
+	seedNote(t, "FFFFFF", base.Add(5*time.Minute), nil, "f")
+}
+
+func noteIDs(notes []note) string {
+	ids := make([]string, len(notes))
+	for i, n := range notes {
+		ids[i] = n.ID
+	}
+	return strings.Join(ids, ",")
+}
+
+func TestHandleNoteListValueAloneFilter(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	want := noteCommitB96
+	out := noteList(t, noteListInput{Value: &want})
+	if got := noteIDs(out.Notes); got != "BBBBBB,AAAAAA" {
+		t.Errorf("list {value} = %q, want BBBBBB,AAAAAA", got)
+	}
+}
+
+type noteListFilterTest struct {
+	name string
+	in   noteListInput
+	want string
+}
+
+var noteListFilterTests = []noteListFilterTest{
+	{name: "value alone is exact", in: noteListInput{Value: strPtr("12")}, want: "DDDDDD"},
+	{name: "prefix alone", in: noteListInput{ValuePrefix: strPtr("b96db30")}, want: "BBBBBB,AAAAAA"},
+	{name: "prefix under a key", in: noteListInput{Key: "commit", ValuePrefix: strPtr("b96db30")}, want: "AAAAAA"},
+}
+
+func TestHandleNoteListValueFilters(t *testing.T) {
+	for _, tt := range noteListFilterTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			seedDriftedNotes(t)
+
+			out := noteList(t, tt.in)
+			if got := noteIDs(out.Notes); got != tt.want {
+				t.Errorf("list = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+type noteListErrorTest struct {
+	name    string
+	in      noteListInput
+	wantErr string
+}
+
+var noteListErrorTests = []noteListErrorTest{
+	{name: "value with a prefix", in: noteListInput{Value: strPtr("12"), ValuePrefix: strPtr("1")}, wantErr: "not both"},
+	{name: "empty prefix", in: noteListInput{ValuePrefix: strPtr("")}, wantErr: "must not be empty"},
+}
+
+func TestHandleNoteListValueFilterErrors(t *testing.T) {
+	for _, tt := range noteListErrorTests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("TMPDIR", t.TempDir())
+			seedDriftedNotes(t)
+
+			_, _, err := handleNoteList(context.Background(), nil, tt.in)
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("handleNoteList error = %v, want it to contain %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestHandleNoteKeys(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+
+	_, empty, err := handleNoteKeys(context.Background(), nil, noteKeysInput{})
+	if err != nil {
+		t.Fatalf("handleNoteKeys on an empty store: %v", err)
+	}
+	if empty.Keys == nil || len(empty.Keys) != 0 {
+		t.Errorf("keys on an empty store = %#v, want an empty non-nil list", empty.Keys)
+	}
+
+	seedDriftedNotes(t)
+
+	_, out, err := handleNoteKeys(context.Background(), nil, noteKeysInput{})
+	if err != nil {
+		t.Fatalf("handleNoteKeys: %v", err)
+	}
+
+	got := make([]string, len(out.Keys))
+	for i, k := range out.Keys {
+		got[i] = fmt.Sprintf("%s=%d", k.Key, k.Notes)
+	}
+	if want := "commit=2,pr=2,git_commit=1"; strings.Join(got, ",") != want {
+		t.Errorf("keys = %q, want %q", strings.Join(got, ","), want)
+	}
+}
+
+func TestHandleNoteAddReportsNewKey(t *testing.T) {
+	t.Setenv("TMPDIR", t.TempDir())
+	seedDriftedNotes(t)
+
+	added := noteAdd(t, noteAddInput{Message: "drifted", Keys: map[string]string{"sha": noteCommitB96}})
+	if len(added.NewKeys) != 1 || added.NewKeys[0] != "sha" {
+		t.Errorf("NewKeys = %v, want [sha]", added.NewKeys)
+	}
+	if len(added.KeysInUse) != 3 || added.KeysInUse[0].Key != "commit" {
+		t.Errorf("KeysInUse = %+v, want three keys led by commit", added.KeysInUse)
+	}
+
+	known := noteAdd(t, noteAddInput{Message: "known", Keys: map[string]string{"commit": noteCommitF9B}})
+	if len(known.NewKeys) != 0 || len(known.KeysInUse) != 0 {
+		t.Errorf("add with a key in use reported NewKeys = %v, KeysInUse = %+v, want neither", known.NewKeys, known.KeysInUse)
+	}
+}
+
+// TestNoteToolSchemas checks the note tools as a client sees them. The add result keeps the note's
+// fields at the top level beside the key report, so a caller that read id before still finds it.
+func TestNoteToolSchemas(t *testing.T) {
+	byName := make(map[string]*listedSchema)
+	descriptions := make(map[string]string)
+	for _, tool := range listedTools(t) {
+		data, err := json.Marshal(tool.OutputSchema)
+		if err != nil {
+			t.Fatalf("%s: marshaling output schema: %v", tool.Name, err)
+		}
+
+		var schema listedSchema
+		if err := json.Unmarshal(data, &schema); err != nil {
+			t.Fatalf("%s: unmarshaling output schema: %v", tool.Name, err)
+		}
+
+		byName[tool.Name] = &schema
+		descriptions[tool.Name] = tool.Description
+	}
+
+	add := byName["cg_note_add"]
+	if add == nil {
+		t.Fatal("cg_note_add is not listed")
+	}
+	for _, field := range []string{"id", "created_at", "message", "keys", "new_keys", "keys_in_use"} {
+		if add.Properties[field] == nil {
+			t.Errorf("cg_note_add output has no top-level %q", field)
+		}
+	}
+
+	if byName["cg_note_keys"] == nil {
+		t.Fatal("cg_note_keys is not listed")
+	}
+
+	for _, name := range []string{"cg_note_add", "cg_note_keys"} {
+		if !strings.Contains(descriptions[name], model.NoteKeyGuidance) {
+			t.Errorf("%s description does not carry the recommended keys", name)
+		}
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -25,7 +26,7 @@ func NewNoteCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:           "note",
 		Short:         "Record and inspect free-form notes",
-		Long:          "Record free-form notes that outlive a single run, and list, search, or delete them. Notes are shared with the cg_note_* MCP tools.",
+		Long:          "Record free-form notes that outlive a single run, and list, search, or delete them. Notes are shared with the cg_note_* MCP tools.\n\n" + NoteKeyGuidance + " Run `cg note keys` to see the keys already in use.",
 		SilenceErrors: true,
 		SilenceUsage:  true,
 	}
@@ -34,6 +35,7 @@ func NewNoteCommand() *cobra.Command {
 	c.AddCommand(newNoteLsCommand())
 	c.AddCommand(newNoteGrepCommand())
 	c.AddCommand(newNoteRmCommand())
+	c.AddCommand(newNoteKeysCommand())
 
 	return c
 }
@@ -49,7 +51,7 @@ func newNoteAddCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:           "add [message]",
 		Short:         "Record a note from an argument or stdin",
-		Long:          "Record a note. The message is the positional argument, or is read from stdin when no argument is given. Repeat -k to attach key=value tags.",
+		Long:          "Record a note. The message is the positional argument, or is read from stdin when no argument is given. Repeat -k to attach key=value tags.\n\n" + NoteKeyGuidance + " A key that no other note carries is reported on stderr, with the keys already in use.",
 		Args:          cobra.MaximumNArgs(1),
 		SilenceErrors: true,
 		SilenceUsage:  true,
@@ -82,8 +84,41 @@ func (opts *noteAddOptions) run(cmd *cobra.Command, args []string) error {
 	if opts.JSON {
 		return writeJSON(cmd.OutOrStdout(), n)
 	}
+
+	if notice := newKeyNotice(n); notice != "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), notice)
+	}
 	fmt.Fprintln(cmd.OutOrStdout(), n.ID)
 	return nil
+}
+
+// newKeyNotice says which keys the note introduced, and names the keys already in use so a
+// near-duplicate is visible. It is empty when every key was already in use.
+func newKeyNotice(n *AddedNote) string {
+	if len(n.NewKeys) == 0 {
+		return ""
+	}
+
+	quoted := make([]string, len(n.NewKeys))
+	for i, k := range n.NewKeys {
+		quoted[i] = fmt.Sprintf("%q", k)
+	}
+
+	noun := "key"
+	if len(quoted) > 1 {
+		noun = "keys"
+	}
+
+	notice := fmt.Sprintf("note %s: no other note carries the %s %s.", n.ID, noun, strings.Join(quoted, ", "))
+	if len(n.KeysInUse) == 0 {
+		return notice
+	}
+
+	inUse := make([]string, len(n.KeysInUse))
+	for i, c := range n.KeysInUse {
+		inUse[i] = fmt.Sprintf("%s (%d)", c.Key, c.Notes)
+	}
+	return notice + " Keys in use: " + strings.Join(inUse, ", ") + ". Run `cg note keys` for the full list."
 }
 
 // readNoteMessage resolves the note message from the single positional argument
@@ -127,9 +162,10 @@ func parseNoteKeys(vals []string) (map[string]string, error) {
 
 // noteLsOptions holds flags for `cg note ls`.
 type noteLsOptions struct {
-	Key   string
-	Limit int
-	JSON  bool
+	Key         string
+	ValuePrefix string
+	Limit       int
+	JSON        bool
 }
 
 func newNoteLsCommand() *cobra.Command {
@@ -137,13 +173,14 @@ func newNoteLsCommand() *cobra.Command {
 	c := &cobra.Command{
 		Use:           "ls",
 		Short:         "List notes, newest-first",
-		Long:          "List notes newest-first. Narrow with -k key (existence) or -k key=value (exact value).",
+		Long:          "List notes newest-first. Narrow with -k key (existence), -k key=value (exact value under that key), or -k =value (exact value under any key). --value-prefix matches the start of a value instead, under the -k key when one is given and under any key otherwise.",
 		Args:          cobra.NoArgs,
 		SilenceErrors: true,
 		SilenceUsage:  true,
 		RunE:          opts.run,
 	}
-	c.Flags().StringVarP(&opts.Key, "key", "k", "", "filter to notes carrying key, or key=value")
+	c.Flags().StringVarP(&opts.Key, "key", "k", "", "filter to notes carrying key, key=value, or =value under any key")
+	c.Flags().StringVar(&opts.ValuePrefix, "value-prefix", "", "filter to notes with a value that starts with `prefix`; cannot be combined with -k key=value")
 	c.Flags().IntVarP(&opts.Limit, "limit", "n", 20, "maximum number of notes to list")
 	c.Flags().BoolVar(&opts.JSON, "json", false, "print notes as JSON")
 	return c
@@ -154,12 +191,18 @@ func (opts *noteLsOptions) run(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	listOpts := ListNoteOptions{Limit: opts.Limit}
+	listOpts := ListNoteOptions{Limit: opts.Limit, ValuePrefix: opts.ValuePrefix}
 	if opts.Key != "" {
 		k, v, hasValue := strings.Cut(opts.Key, "=")
 		listOpts.Key = k
 		listOpts.Value = v
 		listOpts.HasValue = hasValue
+	}
+
+	// An empty prefix matches every value, so it would pass for a filter while filtering nothing.
+	if cmd.Flags().Changed("value-prefix") && opts.ValuePrefix == "" {
+		fmt.Fprintln(cmd.ErrOrStderr(), "invalid --value-prefix: the prefix must not be empty; use -k key to match any value")
+		return &ExitError{Code: 2}
 	}
 
 	notes, err := ListNotes(listOpts)
@@ -207,6 +250,66 @@ func (opts *noteGrepOptions) run(cmd *cobra.Command, args []string) error {
 		return &ExitError{Code: 2}
 	}
 	return writeNotes(cmd.OutOrStdout(), notes, opts.JSON)
+}
+
+// noteKeysResult is the --json shape for `cg note keys`. It mirrors the MCP
+// noteKeysOutput so both surfaces render identical JSON.
+type noteKeysResult struct {
+	Keys []NoteKeyCount `json:"keys"`
+}
+
+// noteKeysOptions holds flags for `cg note keys`.
+type noteKeysOptions struct {
+	JSON bool
+}
+
+func newNoteKeysCommand() *cobra.Command {
+	opts := &noteKeysOptions{}
+	c := &cobra.Command{
+		Use:           "keys",
+		Short:         "List the keys in use, with a note count for each",
+		Long:          "List every key that a note carries, with the number of notes that carry it, most used first. Check it before coining a key, so two writers do not name one fact differently.\n\n" + NoteKeyGuidance,
+		Args:          cobra.NoArgs,
+		SilenceErrors: true,
+		SilenceUsage:  true,
+		RunE:          opts.run,
+	}
+	c.Flags().BoolVar(&opts.JSON, "json", false, "print keys as JSON")
+	return c
+}
+
+func (opts *noteKeysOptions) run(cmd *cobra.Command, args []string) error {
+	keys, err := ListNoteKeys()
+	if err != nil {
+		fmt.Fprintln(cmd.ErrOrStderr(), err)
+		return &ExitError{Code: 2}
+	}
+
+	if opts.JSON {
+		return writeJSON(cmd.OutOrStdout(), noteKeysResult{Keys: keys})
+	}
+	return writeNoteKeys(cmd.OutOrStdout(), keys)
+}
+
+// writeNoteKeys renders the key counts as a two-column table with the counts right-aligned. It
+// prints nothing for an empty store, as `cg note ls` does.
+func writeNoteKeys(w io.Writer, keys []NoteKeyCount) error {
+	if len(keys) == 0 {
+		return nil
+	}
+
+	const header = "NOTES"
+	width := max(len(header), len(strconv.Itoa(keys[0].Notes)))
+
+	if _, err := fmt.Fprintf(w, "%*s  KEY\n", width, header); err != nil {
+		return err
+	}
+	for _, k := range keys {
+		if _, err := fmt.Fprintf(w, "%*d  %s\n", width, k.Notes, k.Key); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func newNoteRmCommand() *cobra.Command {
