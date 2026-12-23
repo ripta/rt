@@ -611,8 +611,19 @@ Other observations, all under 2.1.337:
 - A terminal resize sends the server `SIGWINCH`. A suspend and resume of
   Claude Code sends it `SIGTSTP` and `SIGCONT`. Nothing sent it `SIGUSR1` or
   `SIGUSR2`. A Go process with no handler for either keeps running.
-- Not observed: an unsandboxed child Claude Code started from inside a probe
-  session, and a real shell `fg` after a suspend.
+
+Two more checks ran under Claude Code 2.1.353, observed on 2026-12-21. Each
+ran twice.
+
+- An interactive session with the hook installed started an unsandboxed child
+  Claude Code from a `!` command. The child's `cg session start` wrote a
+  marker named for the child's pid. The parent's marker kept the same bytes.
+  The parent's server received no `SIGUSR1`.
+- A real shell suspend and `fg` of Claude Code stopped the server and resumed
+  it with Claude Code. The server logged `SIGCONT` and no `SIGUSR1`.
+
+Each run ended with a `/clear` in the parent. That sent `SIGUSR1` to the
+parent's server, so the probe could have seen it.
 
 `cg session start` is the command that Claude Code's `SessionStart` hook runs.
 It writes a marker for the Claude Code process, under `$XDG_STATE_HOME/cg/sessions`
