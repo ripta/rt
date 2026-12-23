@@ -37,7 +37,17 @@ func oracleFixtures() []matchTimeTest {
 }
 
 // oracleCaseCount is how many pairs of a fixture and one of its failed rules the property runs on.
-const oracleCaseCount = 37
+// oracleSandboxCount is how many of them reach a sandbox in the passing form, which is where the
+// sandbox half of the property says anything.
+const (
+	oracleCaseCount    = 40
+	oracleSandboxCount = 27
+)
+
+// runsBare reports whether a verdict runs the command with no sandbox.
+func runsBare(v Verdict) bool {
+	return v.Decision == DecisionRun && v.Sandbox() == ""
+}
 
 // failedRules returns the indexes of the wrapper rules that fail their check at a layer the typed
 // command reaches through matching wrapper rules. A rule that only fails at some other offset is
@@ -121,22 +131,26 @@ func outcome(v Verdict) string {
 // TestEvaluateFailedRuleOracle holds a failed wrapper rule to what would have happened had it passed,
 // one failed rule at a time.
 //
-// A command the passing rule would have sandboxed is refused or runs under that sandbox. The verdict
-// is otherwise a refusal or the passing one. It may be the verdict with the rule deleted only when
-// the passing rule reaches no sandbox.
+// A command the passing rule would have sandboxed is refused or runs under that sandbox. A command
+// the passing rule would not have run bare does not run bare. The verdict is otherwise a refusal or
+// the passing one. It may be the verdict with the rule deleted only when the passing rule reaches no
+// sandbox.
 //
 // A rule that its own text rejects cannot load, so it has no passing form and is left out.
 func TestEvaluateFailedRuleOracle(t *testing.T) {
 	t.Parallel()
 
-	var exercised int
+	var exercised, sandboxed int
 	for _, test := range oracleFixtures() {
 		for _, i := range failedRules(test) {
-			tokens := strings.Fields(test.rules[i])[1:]
+			tokens := ruleFrom(test.rules[i]).Wrapper
 			if lintWrapper(tokens, ruleNames(tokens)) != "" {
 				continue
 			}
 			exercised++
+			if reachedSandbox(judgePassing(test, i, ModeEnforce, false, test.environ())) != "" {
+				sandboxed++
+			}
 
 			for _, mode := range bothModes {
 				for _, reverse := range []bool{false, true} {
@@ -148,10 +162,7 @@ func TestEvaluateFailedRuleOracle(t *testing.T) {
 						deleted := test
 						deleted.rules = slices.Delete(slices.Clone(test.rules), i, i+1)
 
-						env := map[string]string{}
-						for _, v := range test.env {
-							env[v] = "x"
-						}
+						env := test.environ()
 						judge := func(c matchTimeTest) Verdict {
 							return c.ruleset(mode, reverse).Evaluate(c.subject(), env, c.resolve)
 						}
@@ -173,6 +184,10 @@ func TestEvaluateFailedRuleOracle(t *testing.T) {
 								outcome(got), sandbox, outcome(with))
 						}
 
+						if !runsBare(with) && runsBare(got) {
+							t.Errorf("present %s runs bare, which the passing rule does not: %s", outcome(got), outcome(with))
+						}
+
 						if got.Decision != DecisionRefuse && outcome(got) != outcome(with) &&
 							(sandbox != "" || outcome(got) != outcome(without)) {
 							t.Errorf("present %s, passing %s, deleted %s", outcome(got), outcome(with), outcome(without))
@@ -186,6 +201,9 @@ func TestEvaluateFailedRuleOracle(t *testing.T) {
 	// A rule that stops failing, or stops being reached, would drop out of the property without a word.
 	if exercised != oracleCaseCount {
 		t.Errorf("failed rule cases = %d, want %d", exercised, oracleCaseCount)
+	}
+	if sandboxed != oracleSandboxCount {
+		t.Errorf("failed rule cases that reach a sandbox = %d, want %d", sandboxed, oracleSandboxCount)
 	}
 }
 

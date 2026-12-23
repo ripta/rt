@@ -307,10 +307,19 @@ func TestLoadLintsWrapperRules(t *testing.T) {
 
 // ruleFrom builds a rule from space separated tokens. A leading "wrapper", "v2wrapper",
 // "sandboxed", "boxed", "exact", or "boxedexact" says what kind it is, and any other rule is a prefix
-// allow. The two boxed kinds name another sandbox than "sandboxed" does.
+// allow. The two boxed kinds name another sandbox than "sandboxed" does. A "project" or "global"
+// before all of that sets the file the rule came from, and a rule without one has no layer.
 func ruleFrom(spec string) Rule {
 	fields := strings.Fields(spec)
 	switch fields[0] {
+	case "project", "global":
+		r := ruleFrom(strings.Join(fields[1:], " "))
+		r.layer = layerProject
+		if fields[0] == "global" {
+			r.layer = layerGlobal
+		}
+
+		return r
 	case "wrapper":
 		return wrapperRule(fields[1:]...)
 	case "v2wrapper":

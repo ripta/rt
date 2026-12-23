@@ -233,7 +233,8 @@ type Verdict struct {
 //  2. A tied set runs only when every rule passes its env check and the rules agree
 //     on every field other than the match and the env permit. Otherwise it refuses.
 //     An env refusal names the rule missing the fewest variables, then the rule
-//     whose whole text sorts first.
+//     whose whole text sorts first. A tied chain through a guarded program makes
+//     every env name need a permit from each tied rule.
 //  3. A chain decides by its peel. Every wrapper rule it chose must permit the
 //     override, and so must every layer inside it.
 //  4. With no allow deciding, a matching restrict rule refuses. A peel that did not
@@ -559,27 +560,14 @@ func (l *layer) sortSkips() {
 //
 // Rules equal on all three peel to the same inner argv and form a tie, in whole-rule order.
 func (l *layer) allowPeel() ([]*Rule, int) {
-	var sound []wrapperMatch
-	for _, p := range l.peels {
-		if !p.faulted {
-			sound = append(sound, p)
-		}
-	}
-
-	if len(sound) == 0 {
+	best, ok := l.bestSound()
+	if !ok {
 		return nil, 0
 	}
 
-	best := sound[0]
-	for _, p := range sound[1:] {
-		if peelBetter(p, best) {
-			best = p
-		}
-	}
-
 	var chosen []*Rule
-	for _, p := range sound {
-		if !peelBetter(p, best) && !peelBetter(best, p) {
+	for _, p := range l.peels {
+		if !p.faulted && !peelBetter(p, best) && !peelBetter(best, p) {
 			chosen = append(chosen, p.rule)
 		}
 	}
@@ -587,6 +575,20 @@ func (l *layer) allowPeel() ([]*Rule, int) {
 	sortRules(chosen)
 
 	return chosen, best.n
+}
+
+// bestSound returns a wrapper match with no fault that no other such match is better than, and
+// false when every match is faulted.
+func (l *layer) bestSound() (wrapperMatch, bool) {
+	var best wrapperMatch
+	found := false
+	for _, p := range l.peels {
+		if !p.faulted && (!found || peelBetter(p, best)) {
+			best, found = p, true
+		}
+	}
+
+	return best, found
 }
 
 // peelBetter reports whether wrapper match a is chosen over b: longer, then path-form, then the more
@@ -810,18 +812,20 @@ func (e *evaluation) soundPeel(l *layer, strict bool) *settled {
 // command. It returns nil when none does.
 //
 // The command would have run sandboxed had the rule passed, so it does not run without that sandbox.
-// A passing rule at least as long is the exception, and the faulted rule then counts for nothing. The
-// refusal is a chain like any other, so an allow that outranks it still decides.
+// That holds when the layer would have peeled through the rule had it passed. It would not when a
+// passing rule is at least as good a peel, and the faulted rule then counts for nothing. The rule
+// still matched the command, so its refusal is a chain ranked by specificity like any other, and an
+// allow that outranks it still decides.
 //
 // Among several faulted rules, the one the layer would peel through had they all passed supplies the
 // chain. A shorter one could rank below an allow that the longer one outranks.
 func (e *evaluation) faultedPeel(l *layer, strict bool) *settled {
-	_, sound := l.allowPeel()
+	sound, hasSound := l.bestSound()
 
 	var best wrapperMatch
 	var bestInner *settled
 	for _, p := range l.peels {
-		if !p.faulted || p.n <= sound {
+		if !p.faulted || (hasSound && !peelBetter(p, sound)) {
 			continue
 		}
 
@@ -902,12 +906,9 @@ func decidingAllows(matched []*Rule, peel *settled) (tied []*Rule, chainIn bool)
 	return rankAgainstChain(matched, ordinary, peel.members)
 }
 
+// settleLayer settles a layer from its peel, if it has one, and its matching allows and restricts.
 func (e *evaluation) settleLayer(l *layer, strict bool) *settled {
-	return e.rankLayer(l, strict, e.layerPeel(l, strict))
-}
-
-// rankLayer settles a layer from its peel, which may be nil, and its matching allows and restricts.
-func (e *evaluation) rankLayer(l *layer, strict bool, peel *settled) *settled {
+	peel := e.layerPeel(l, strict)
 	tied, chainIn := decidingAllows(matching(e.rs.Allow, l), peel)
 
 	switch {
@@ -1040,7 +1041,8 @@ func fieldsAgree(tied []*Rule, chain *settled) bool {
 // not nil, the peel.
 //
 // Every member must run after its env check, and the members must agree on every field. Otherwise the
-// call is refused.
+// call is refused. A strict chain makes the check strict for the allows tied with it, since they
+// decide the same call.
 //
 // Among env refusals, the one missing the fewest variables is named. Then the rule whose whole text
 // sorts first is named.
@@ -1050,6 +1052,8 @@ func (e *evaluation) settleTie(l *layer, tied []*Rule, strict bool, chain *settl
 		bad  []string
 		peel bool
 	}
+
+	strict = strict || (chain != nil && chain.strict)
 
 	var refusals []refusal
 	for _, rule := range tied {
@@ -1070,7 +1074,6 @@ func (e *evaluation) settleTie(l *layer, tied []*Rule, strict bool, chain *settl
 		s.candidates = append(s.candidates, chain.candidates...)
 		s.members = append(s.members, chain.members...)
 		deciding = append(deciding, chain.deciding...)
-		s.strict = s.strict || chain.strict
 		s.sandbox = cmp.Or(s.sandbox, chain.sandbox)
 		s.strictWhy = chain.strictWhy
 	}

@@ -186,6 +186,38 @@ var matchTimeTests = []matchTimeTest{
 		want:  DecisionRun, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
 	},
 	{
+		name: "a faulted path rule refuses beside a bare rule of the same length",
+		rules: []string{
+			"v2wrapper /opt/bin/mydirenv exec /foo", "wrapper mydirenv exec /foo", "sandboxed /usr/bin/make",
+			"mydirenv exec /foo make",
+		},
+		argv:  "mydirenv exec /foo make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv", "make": "/usr/bin/make"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name: "a faulted project rule refuses beside the same rule in the global file",
+		rules: []string{
+			"project v2wrapper mydirenv exec /foo", "global wrapper mydirenv exec /foo", "project sandboxed make",
+			"global mydirenv exec /foo make",
+		},
+		argv:  "mydirenv exec /foo make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name: "a faulted global rule yields to the same rule in the project file",
+		rules: []string{
+			"global v2wrapper mydirenv exec /foo", "project wrapper mydirenv exec /foo", "project sandboxed make",
+		},
+		argv:  "mydirenv exec /foo make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
+		modes: bothModes,
+		want:  DecisionRun, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
+	},
+	{
 		name:  "a faulted rule refuses beside a broader allow that names another sandbox",
 		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "boxed nice"},
 		argv:  "nice ./mywatch ls",
@@ -320,6 +352,16 @@ var matchTimeTests = []matchTimeTest{
 	},
 }
 
+// environ is the caller's env override for the case.
+func (test *matchTimeTest) environ() map[string]string {
+	env := map[string]string{}
+	for _, name := range test.env {
+		env[name] = "x"
+	}
+
+	return env
+}
+
 func (test *matchTimeTest) ruleset(mode Mode, reverse bool) *Ruleset {
 	rs := &Ruleset{Mode: mode}
 	for _, spec := range test.rules {
@@ -382,10 +424,7 @@ func TestEvaluateMatchTimeCheck(t *testing.T) {
 				t.Run(name, func(t *testing.T) {
 					t.Parallel()
 
-					env := map[string]string{}
-					for _, v := range test.env {
-						env[v] = "x"
-					}
+					env := test.environ()
 
 					got := test.ruleset(mode, reverse).Evaluate(test.subject(), env, test.resolve)
 
@@ -415,6 +454,57 @@ func TestEvaluateMatchTimeCheck(t *testing.T) {
 					}
 				})
 			}
+		}
+	}
+}
+
+type tiedStrictTest struct {
+	name string
+	// permit is what the ordinary allow permits. The wrapper and the inner rule permit FOO.
+	permit []string
+
+	want        Decision
+	wantBadEnvs []string
+}
+
+var tiedStrictTests = []tiedStrictTest{
+	{name: "without the permit", want: DecisionRefuse, wantBadEnvs: []string{"FOO"}},
+	{name: "with the permit", permit: []string{"FOO"}, want: DecisionRun},
+}
+
+// TestEvaluateTiedAllowTakesTheChainStrictness catches an ordinary allow that ties with a chain
+// through a guarded program being asked to permit only the dangerous names.
+//
+// The inner rule is the more specific kind and the outer allow the more specific form, so neither
+// outranks the other.
+func TestEvaluateTiedAllowTakesTheChainStrictness(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range tiedStrictTests {
+		for _, reverse := range []bool{false, true} {
+			name := test.name
+			if reverse {
+				name += " reversed"
+			}
+
+			t.Run(name, func(t *testing.T) {
+				t.Parallel()
+
+				rs := buildWrapperRuleset(wrapperTest{allow: []Rule{
+					permitting(ruleFrom("wrapper nice direnv exec /x"), "FOO"),
+					permitting(ruleFrom("exact make"), "FOO"),
+					permitting(ruleFrom("/usr/bin/nice direnv exec /x make"), test.permit...),
+				}}, reverse)
+				argv := strings.Fields("/usr/bin/nice direnv exec /x make")
+
+				got := rs.Evaluate(identitySubject(argv), map[string]string{"FOO": "1"}, nil)
+				if len(got.Deciding) != 2 {
+					t.Fatalf("deciding = %d rules, want a tie of the allow and the chain", len(got.Deciding))
+				}
+				if got.Decision != test.want || !slices.Equal(got.BadEnvs, test.wantBadEnvs) {
+					t.Errorf("decision = %v, bad envs = %v, want %v, %v", got.Decision, got.BadEnvs, test.want, test.wantBadEnvs)
+				}
+			})
 		}
 	}
 }

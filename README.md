@@ -1052,8 +1052,9 @@ The dangerous names are `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`,
 
 A command headed by a guarded program is stricter. Every `env` name needs that
 permit, whichever kind of rule decides it: `exact`, `prefix`, `glob`, `regex`, or
-`wrapper`. The same holds for a chain that peels through a guarded program. See
-"Guarded programs" under "Wrapper rules".
+`wrapper`. The same holds for a chain that peels through a guarded program. An
+ordinary rule that ties with such a chain needs the permit too. See "Guarded
+programs" under "Wrapper rules".
 
 Under `mode: allow-all` and `--blindly-allow`, `env` is not checked.
 
@@ -1377,15 +1378,22 @@ For allow rules, a failed rule counts for nothing, with one exception. It refuse
 the call when both of these hold.
 
 - It leads to a command whose rule names a sandbox.
-- No wrapper rule that matches the same command and passes is at least as long.
+- It would have been the rule that peels had it passed. No passing wrapper rule
+  that matches the same command peels ahead of it, or equal with it.
+
+"Ahead" is the order that picks the peel: the longer rule, then a path-form rule
+over a bare-name one, then a project rule over a global one. So a failed path-form
+rule refuses beside a passing bare-name rule of the same length. A failed project
+rule refuses beside the same rule passing in the global file.
 
 The refusal keeps that command from leaving its sandbox, and it holds in every
 mode. An allow rule that outranks the chain still decides. The chain ranks as it
 would had the rule passed.
 
-cg does not ask what the file would do without the failed rule. So a shorter
-wrapper rule, or a broader allow that does not outrank the chain, lifts nothing,
-even when it names the same sandbox. Fix the rule that `cg check` names.
+cg does not ask what the file would do without the failed rule. So a wrapper rule
+that the failed one would have peeled ahead of, or a broader allow that does not
+outrank the chain, lifts nothing, even when it names the same sandbox. Fix the
+rule that `cg check` names.
 
 #### When the load rejects a rule
 
