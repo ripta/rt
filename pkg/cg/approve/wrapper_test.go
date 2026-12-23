@@ -8,7 +8,10 @@ import (
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
-func wrapperRule(tokens ...string) Rule { return Rule{Wrapper: tokens, kind: KindWrapper} }
+// wrapperRule builds a rule as a version 3 file would, so a guarded program is judged by its shape.
+func wrapperRule(tokens ...string) Rule {
+	return Rule{Wrapper: tokens, kind: KindWrapper, version: guardedVersion}
+}
 
 func permitting(r Rule, names ...string) Rule {
 	r.PermitUnsafeEnvs = names
@@ -217,11 +220,11 @@ var wrapperTests = []wrapperTest{
 		wantSkips: []SkipReason{SkipContract},
 	},
 	{
-		name:      "unlisted subcommand of a listed program peels",
+		name:      "a rule that stops part way through a listed entry does not peel",
 		allow:     []Rule{wrapperRule("docker"), prefixRule("ls")},
 		argv:      []string{"docker", "ls"},
-		want:      DecisionRun,
-		wantChain: 2,
+		want:      DecisionPrompt,
+		wantSkips: []SkipReason{SkipContract},
 	},
 	{
 		name:      "alias of a listed program is caught by canonical basename",

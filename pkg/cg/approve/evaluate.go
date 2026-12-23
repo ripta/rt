@@ -1,6 +1,8 @@
 package approve
 
 import (
+	"cmp"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -48,6 +50,9 @@ const (
 	// StepTieRefusal means equally specific allow rules all run the call and disagree on a field
 	// other than the match and the env permit.
 	StepTieRefusal
+	// StepSandboxRefusal means the inner command's rule names a sandbox that would not reach the
+	// command as the wrapper runs it.
+	StepSandboxRefusal
 )
 
 // String renders a Step for display.
@@ -67,6 +72,8 @@ func (s Step) String() string {
 		return "inner verdict"
 	case StepTieRefusal:
 		return "tie refusal"
+	case StepSandboxRefusal:
+		return "sandbox refusal"
 	default:
 		return "none"
 	}
@@ -99,27 +106,38 @@ type ChainLayer struct {
 	Step       Step
 	Candidates []*Rule
 	PathForm   bool
+
+	// strictAbove is the flag the layer was settled with, which Explain settles it with again.
+	strictAbove bool
 }
 
 // SkipReason says why a matching wrapper rule did not peel.
 type SkipReason int
 
 const (
-	// SkipContract means the layer is headed by a program on the built-in list of
-	// programs that do not re-execute their arguments as an argv.
+	// SkipContract means the rule does not pin a spelling under which the program it names
+	// re-executes its arguments as an argv.
 	SkipContract SkipReason = iota + 1
 	// SkipDash means the inner command starts with '-', so cg and the wrapper
 	// disagree about where the command starts.
 	SkipDash
+	// SkipVersion means the command runs a guarded program and the rule's file is below version 3.
+	SkipVersion
+	// SkipRereads means the wrapper would read the inner arguments as something else than an argv.
+	SkipRereads
 )
 
 // String renders a SkipReason for display.
 func (r SkipReason) String() string {
 	switch r {
 	case SkipContract:
-		return "the program breaks the wrapper contract (built-in list)"
+		return "the program breaks the wrapper contract"
 	case SkipDash:
 		return "the inner command starts with '-'"
+	case SkipVersion:
+		return "the program needs a version: 3 rules file"
+	case SkipRereads:
+		return "the wrapper would not run the arguments as given"
 	default:
 		return "unknown"
 	}
@@ -130,6 +148,31 @@ type Skip struct {
 	Offset int
 	Rule   *Rule
 	Reason SkipReason
+
+	// Detail says what about this command made the reason apply. It may be empty.
+	Detail string
+}
+
+// String renders why the rule did not peel.
+func (s Skip) String() string {
+	if s.Detail == "" {
+		return s.Reason.String()
+	}
+
+	return s.Reason.String() + ": " + s.Detail
+}
+
+// SandboxLoss is why a chain was refused instead of running its inner command under the sandbox
+// its rule names.
+type SandboxLoss struct {
+	// Offset is the layer whose wrapper loses the sandbox.
+	Offset int
+	// Wrapper is the wrapper rule that reaches the sandboxed command.
+	Wrapper *Rule
+	// Sandbox is the sandbox the inner rule names.
+	Sandbox string
+	// Cause completes a sentence about why the sandbox would not apply.
+	Cause string
 }
 
 // Verdict is Evaluate's outcome: a decision plus the environment-override
@@ -163,6 +206,14 @@ type Verdict struct {
 	Step       Step
 	Chain      []ChainLayer
 	Skipped    []Skip
+
+	// StrictEnv is set when the chain runs a guarded program, where every environment name needs a
+	// permit.
+	StrictEnv bool
+	// StrictWhy says which guarded program made the check strict.
+	StrictWhy string
+	// SandboxLoss is set on a refusal made to keep a command from running without its sandbox.
+	SandboxLoss *SandboxLoss
 }
 
 // Evaluate applies the tiers and the dangerous-environment gate to subj.
@@ -215,24 +266,30 @@ func (rs *Ruleset) Evaluate(subj Subject, env map[string]string, resolve Resolve
 // sandbox, and a wrapper still peels to the inner rule that decides.
 //
 // Deny, restrict, and the dangerous-environment gate stay off, as they are in this mode. A command no
-// allow rule matches runs with no rule and so no sandbox. The one refusal is a tie of allow rules that
-// disagree on a field, since picking one would let the order of the file choose the sandbox.
+// allow rule matches runs with no rule and so no sandbox. There are two refusals. A tie of allow rules
+// that disagree on a field refuses, since picking one would let the order of the file choose the
+// sandbox. A chain that would run a sandboxed command outside its sandbox refuses too.
 func (rs *Ruleset) EvaluateAllowAll(subj Subject, resolve Resolver) Verdict {
 	if len(subj.Argv) == 0 {
 		return Verdict{Decision: DecisionRefuse}
 	}
 
 	e := rs.newEvaluation(subj, nil, resolve)
-	v := e.verdict(e.settle(0))
+	v := e.verdict(e.settle(0, false))
 
 	switch {
 	case v.Decision == DecisionRun:
 		return v
-	case v.Decision == DecisionRefuse && v.tieRefused():
+	case v.Decision == DecisionRefuse && (v.tieRefused() || v.SandboxLoss != nil):
 		return v
 	}
 
 	return Verdict{Decision: DecisionRun}
+}
+
+// Disallowed returns the names in env that rule does not permit, as this verdict judged them.
+func (v Verdict) Disallowed(rule *Rule, env map[string]string) []string {
+	return rule.disallowed(env, v.StrictEnv)
 }
 
 // tieRefused reports whether the verdict is a refusal from allow rules that disagree, at the typed
@@ -263,7 +320,10 @@ func (v Verdict) Sandbox() string {
 }
 
 func (rs *Ruleset) newEvaluation(subj Subject, env map[string]string, resolve Resolver) *evaluation {
-	return &evaluation{rs: rs, env: env, resolve: resolve, top: subj, layers: make(map[int]*layer)}
+	return &evaluation{
+		rs: rs, env: env, resolve: resolve, top: subj,
+		layers: make(map[int]*layer), resolutions: make(map[int]*model.Resolution),
+	}
 }
 
 // run evaluates the typed command: the deny hoist first, then the allow tier from the top layer.
@@ -272,7 +332,7 @@ func (e *evaluation) run() Verdict {
 		return v
 	}
 
-	return e.verdict(e.settle(0))
+	return e.verdict(e.settle(0, false))
 }
 
 // evaluation is the state of one Evaluate call. A layer is fully determined by its
@@ -284,6 +344,10 @@ type evaluation struct {
 	resolve Resolver
 	top     Subject
 	layers  map[int]*layer
+
+	// resolutions is shared by the layers and the program names a wrapper rule is judged by, so
+	// each offset is resolved once.
+	resolutions map[int]*model.Resolution
 }
 
 // layer is one suffix of the typed argv with its forms and wrapper matches. argv
@@ -296,13 +360,16 @@ type layer struct {
 
 	canonical, resolved, basename matchForm
 
-	// peels are the wrapper matches that pass the '-' guard. The deny hoist follows all of
-	// them. The allow tier follows the longest, unless the layer is listed.
-	peels  []wrapperMatch
-	skips  []Skip
-	listed bool
+	// guardedWhy says why the layer's program is guarded. It is empty when it is not.
+	guardedWhy string
 
-	settled *settled
+	// peels are the wrapper matches that pass the '-' guard. The deny hoist follows all of
+	// them. The allow tier follows the longest of those with no fault.
+	peels []wrapperMatch
+	skips []Skip
+
+	// settled is indexed by whether a layer above made the environment check strict.
+	settled [2]*settled
 }
 
 // wrapperMatch is one wrapper rule matching a layer, with the number of tokens it
@@ -310,6 +377,13 @@ type layer struct {
 type wrapperMatch struct {
 	rule *Rule
 	n    int
+
+	// faulted marks a rule the linter rejects for this command. It never peels in the allow tier.
+	faulted bool
+	// guardedWhy is set when a program among the peeled tokens is guarded, and remote when one
+	// runs its command out of a local sandbox's reach.
+	guardedWhy string
+	remote     string
 }
 
 // settled is the allow tier's outcome for one layer. rule, restricted, and badEnvs
@@ -342,6 +416,15 @@ type settled struct {
 
 	wrappers []*Rule
 	next     *settled
+
+	// strictAbove is the flag the layer was settled with. strict is set when this layer or one
+	// below needs every environment name permitted.
+	strictAbove, strict bool
+	strictWhy           string
+
+	// sandboxed is set when a rule behind the outcome names a sandbox.
+	sandboxed bool
+	loss      *SandboxLoss
 }
 
 // layerAt returns the layer at offset, building it on first use. Layer 0 is the
@@ -355,17 +438,55 @@ func (e *evaluation) layerAt(offset int) *layer {
 	if offset == 0 {
 		l.canonical, l.resolved, l.basename = e.top.forms()
 	} else {
-		l.resolution = e.resolveInner(l.argv)
+		l.resolution = e.resolutionAt(offset)
 		l.canonical, l.resolved, l.basename = resolutionForms(l.argv, l.resolution)
 	}
 
 	l.canonical, l.resolved = e.rs.aliased(l.canonical), e.rs.aliased(l.resolved)
+
+	l.guardedWhy = guardedWhy(l.argv[:1], []programNames{e.namesAt(offset)})
 
 	e.findPeels(l)
 	l.sortSkips()
 	e.layers[offset] = l
 
 	return l
+}
+
+// resolutionAt resolves the argv at an inner offset once.
+func (e *evaluation) resolutionAt(offset int) *model.Resolution {
+	res, ok := e.resolutions[offset]
+	if !ok {
+		res = e.resolveInner(e.top.Argv[offset:])
+		e.resolutions[offset] = res
+	}
+
+	return res
+}
+
+// namesAt returns the names the program at an offset may run as.
+func (e *evaluation) namesAt(offset int) programNames {
+	var canonical, resolved string
+	if offset == 0 {
+		if e.top.Canonical != nil {
+			canonical = e.top.Canonical[0]
+			if e.top.Resolved != nil {
+				resolved = e.top.Resolved[0]
+			}
+		}
+	} else {
+		res := e.resolutionAt(offset)
+		canonical, resolved = res.Canonical, res.Resolved
+	}
+
+	names := programNames{filepath.Base(e.top.Argv[offset])}
+	for _, path := range []string{resolved, canonical} {
+		if path != "" && !slices.Contains(names, filepath.Base(path)) {
+			names = append(names, filepath.Base(path))
+		}
+	}
+
+	return names
 }
 
 // resolveInner resolves an inner argv, falling back to an empty resolution when no
@@ -389,7 +510,8 @@ func innerStartsWithDash(argv []string, n int) bool {
 // findPeels collects the wrapper rules that match a layer. A match whose inner
 // command starts with '-' is recorded as skipped and does not peel, so the guard
 // applies before the length comparison and a guarded long rule cannot hide a
-// correct short one.
+// correct short one. A rule the linter faults is recorded as skipped too, but stays
+// in peels for the deny hoist.
 func (e *evaluation) findPeels(l *layer) {
 	for i := range e.rs.Allow {
 		rule := &e.rs.Allow[i]
@@ -403,18 +525,23 @@ func (e *evaluation) findPeels(l *layer) {
 			continue
 		}
 
-		l.peels = append(l.peels, wrapperMatch{rule: rule, n: n})
-	}
-
-	if len(l.peels) == 0 {
-		return
-	}
-
-	l.listed = breaksWrapperContract(l.canonical, l.resolved, l.basename)
-	if l.listed {
-		for _, p := range l.peels {
-			l.skips = append(l.skips, Skip{Offset: l.offset, Rule: p.rule, Reason: SkipContract})
+		names := make([]programNames, n)
+		for j := range names {
+			if j == 0 || !strings.HasPrefix(l.argv[j], "-") {
+				names[j] = e.namesAt(l.offset + j)
+			}
 		}
+
+		p := wrapperMatch{rule: rule, n: n}
+		p.guardedWhy = guardedWhy(l.argv[:n], names)
+		p.remote, _ = named(l.argv[:n], names, remotePrograms)
+
+		if fault, ok := judgePeel(rule, l.argv, names); ok {
+			p.faulted = true
+			l.skips = append(l.skips, Skip{Offset: l.offset, Rule: rule, Reason: fault.reason, Detail: fault.detail})
+		}
+
+		l.peels = append(l.peels, p)
 	}
 }
 
@@ -426,25 +553,32 @@ func (l *layer) sortSkips() {
 }
 
 // allowPeel returns the wrapper rules the allow tier peels a layer through, and the tokens they
-// remove.
+// remove. A faulted rule is never among them, so a shorter rule with no fault still peels.
 //
 // The longest match wins, then a path-form rule over a bare-name one, then the more specific layer.
 //
 // Rules equal on all three peel to the same inner argv and form a tie, in whole-rule order.
 func (l *layer) allowPeel() ([]*Rule, int) {
-	if l.listed || len(l.peels) == 0 {
+	var sound []wrapperMatch
+	for _, p := range l.peels {
+		if !p.faulted {
+			sound = append(sound, p)
+		}
+	}
+
+	if len(sound) == 0 {
 		return nil, 0
 	}
 
-	best := l.peels[0]
-	for _, p := range l.peels[1:] {
+	best := sound[0]
+	for _, p := range sound[1:] {
 		if peelBetter(p, best) {
 			best = p
 		}
 	}
 
 	var chosen []*Rule
-	for _, p := range l.peels {
+	for _, p := range sound {
 		if !peelBetter(p, best) && !peelBetter(best, p) {
 			chosen = append(chosen, p.rule)
 		}
@@ -597,14 +731,23 @@ func (e *evaluation) denying(l *layer) []*Rule {
 	return decidingRules(items)
 }
 
-// settle runs the allow tier for the layer at offset, memoized.
-func (e *evaluation) settle(offset int) *settled {
+// settle runs the allow tier for the layer at offset, memoized. strictAbove says a layer above runs
+// a guarded program.
+func (e *evaluation) settle(offset int, strictAbove bool) *settled {
 	l := e.layerAt(offset)
-	if l.settled == nil {
-		l.settled = e.settleLayer(l)
+
+	i := 0
+	if strictAbove {
+		i = 1
+	}
+	if l.settled[i] == nil {
+		s := e.settleLayer(l, strictAbove || l.guardedWhy != "")
+		s.strictWhy = cmp.Or(l.guardedWhy, s.strictWhy)
+		s.strictAbove = strictAbove
+		l.settled[i] = s
 	}
 
-	return l.settled
+	return l.settled[i]
 }
 
 // matching returns the rules of a tier that match a layer as ordinary rules.
@@ -630,14 +773,101 @@ func rankedRules(rules []*Rule) []ranked {
 	return out
 }
 
-// layerPeel settles the peel the allow tier takes through a layer, or returns nil when it takes none.
-func (e *evaluation) layerPeel(l *layer) *settled {
+// layerPeel settles the peel of a layer, or returns nil when it takes none.
+//
+// A faulted rule that reaches a sandboxed command refuses the layer, even beside a sound rule, since
+// the sound one peels to a different command that does not carry that sandbox. Otherwise the allow
+// tier's choice among the sound rules peels.
+func (e *evaluation) layerPeel(l *layer, strict bool) *settled {
+	if refused := e.faultedPeel(l, strict); refused != nil {
+		return refused
+	}
+
 	wrappers, n := l.allowPeel()
 	if len(wrappers) == 0 {
 		return nil
 	}
 
-	return e.peelOf(l, wrappers, e.settle(l.offset+n))
+	var why, remote string
+	for _, p := range l.peels {
+		if slices.Contains(wrappers, p.rule) {
+			why = cmp.Or(why, p.guardedWhy)
+			remote = cmp.Or(p.remote, remote)
+		}
+	}
+
+	strict = strict || why != ""
+	s := e.peelOf(l, wrappers, remote, strict, e.settle(l.offset+n, strict))
+	s.strictWhy = cmp.Or(why, s.strictWhy)
+
+	return s
+}
+
+// faultedPeel refuses a layer where a faulted wrapper rule reaches a sandboxed command. The rule's
+// peel is how that command got its sandbox, so dropping the rule alone would run it bare. It returns
+// nil when no faulted rule reaches one.
+func (e *evaluation) faultedPeel(l *layer, strict bool) *settled {
+	var best wrapperMatch
+	var bestInner *settled
+
+	for _, p := range l.peels {
+		if !p.faulted {
+			continue
+		}
+
+		inner := e.settle(l.offset+p.n, strict || p.guardedWhy != "")
+		if !inner.sandboxed {
+			continue
+		}
+		if bestInner == nil || peelBetter(p, best) ||
+			(!peelBetter(best, p) && wholeRuleKey(p.rule) < wholeRuleKey(best.rule)) {
+			best, bestInner = p, inner
+		}
+	}
+
+	if bestInner == nil {
+		return nil
+	}
+
+	cause := "the wrapper rule does not peel this command"
+	for _, sk := range l.skips {
+		if sk.Rule == best.rule {
+			cause = sk.String()
+		}
+	}
+
+	s := sandboxRefusal(l, []*Rule{best.rule}, strict || best.guardedWhy != "", bestInner, cause)
+	s.strictWhy = cmp.Or(best.guardedWhy, s.strictWhy)
+
+	return s
+}
+
+// sandboxRefusal refuses a layer instead of letting the command behind it run with no sandbox. It
+// keeps the chain's members, so an allow that outranks the chain still decides.
+func sandboxRefusal(l *layer, wrappers []*Rule, strict bool, inner *settled, cause string) *settled {
+	var sandbox string
+	for _, rule := range inner.deciding {
+		if rule.Sandbox != "" {
+			sandbox = rule.Sandbox
+			break
+		}
+	}
+	if inner.loss != nil {
+		sandbox = inner.loss.Sandbox
+	}
+
+	s := &settled{
+		offset: l.offset, wrappers: wrappers, candidates: wrappers, own: wrappers[0], next: inner,
+		decision: DecisionRefuse, step: StepSandboxRefusal, rule: inner.rule, deciding: inner.deciding,
+		strict: strict || inner.strict, strictWhy: inner.strictWhy, sandboxed: true,
+		loss: &SandboxLoss{Offset: l.offset, Wrapper: wrappers[0], Sandbox: sandbox, Cause: cause},
+	}
+	if len(inner.members) > 0 {
+		s.members = chainMembers(wrappers, inner.members)
+		s.chainInner = inner.deciding
+	}
+
+	return s
 }
 
 // decidingAllows ranks the matching allows of a layer against the chain its peel settles. It returns
@@ -656,15 +886,15 @@ func decidingAllows(matched []*Rule, peel *settled) (tied []*Rule, chainIn bool)
 	return rankAgainstChain(matched, ordinary, peel.members)
 }
 
-func (e *evaluation) settleLayer(l *layer) *settled {
-	peel := e.layerPeel(l)
+func (e *evaluation) settleLayer(l *layer, strict bool) *settled {
+	peel := e.layerPeel(l, strict)
 	tied, chainIn := decidingAllows(matching(e.rs.Allow, l), peel)
 
 	switch {
 	case len(tied) > 0 && chainIn:
-		return e.settleTie(l, tied, peel)
+		return e.settleTie(l, tied, strict, peel)
 	case len(tied) > 0:
-		return e.settleTie(l, tied, nil)
+		return e.settleTie(l, tied, strict, nil)
 	case chainIn:
 		return peel
 	}
@@ -672,7 +902,7 @@ func (e *evaluation) settleLayer(l *layer) *settled {
 	if deciding := decidingRules(rankedRules(matching(e.rs.Restrict, l))); len(deciding) > 0 {
 		return &settled{
 			offset: l.offset, decision: DecisionRefuse, rule: deciding[0], own: deciding[0], step: StepRestrict, restricted: true,
-			deciding: deciding, candidates: deciding,
+			deciding: deciding, candidates: deciding, strict: strict,
 		}
 	}
 
@@ -680,8 +910,8 @@ func (e *evaluation) settleLayer(l *layer) *settled {
 		return peel
 	}
 
-	s := &settled{offset: l.offset, decision: DecisionPrompt}
-	if bad := (&Rule{}).DisallowedEnvs(e.env); len(bad) > 0 {
+	s := &settled{offset: l.offset, decision: DecisionPrompt, strict: strict}
+	if bad := (&Rule{}).disallowed(e.env, strict); len(bad) > 0 {
 		s.decision, s.badEnvs, s.step = DecisionRefuse, bad, StepEnvRefusal
 	}
 
@@ -712,17 +942,24 @@ func rankAgainstChain(matched, ordinary []*Rule, members []rank) ([]*Rule, bool)
 
 // peelOf settles a layer by the peel through the chosen wrapper rules and the settled inner layer.
 //
-// Every chosen wrapper rule must permit the override. The peel runs only when they all do and the
-// inner layer runs.
+// A remote program among the peeled tokens refuses a sandboxed inner command. Otherwise every chosen
+// wrapper rule must permit the override. The peel runs only when they all do and the inner layer runs.
 //
 // The settled layer carries members only when the inner layer settled on a matching allow. That is
 // when the peel competes with the ordinary allows.
-func (e *evaluation) peelOf(l *layer, wrappers []*Rule, inner *settled) *settled {
-	s := &settled{offset: l.offset, wrappers: wrappers, candidates: wrappers}
+func (e *evaluation) peelOf(l *layer, wrappers []*Rule, remote string, strict bool, inner *settled) *settled {
+	if remote != "" && inner.sandboxed {
+		return sandboxRefusal(l, wrappers, strict, inner, remote+" runs the command where the sandbox does not reach")
+	}
+
+	s := &settled{
+		offset: l.offset, wrappers: wrappers, candidates: wrappers,
+		strict: strict || inner.strict, strictWhy: inner.strictWhy, sandboxed: inner.sandboxed, loss: inner.loss,
+	}
 
 	var permitting, failing []*Rule
 	for _, rule := range wrappers {
-		if len(rule.DisallowedEnvs(e.env)) == 0 {
+		if len(rule.disallowed(e.env, s.strict)) == 0 {
 			permitting = append(permitting, rule)
 		} else {
 			failing = append(failing, rule)
@@ -745,8 +982,9 @@ func (e *evaluation) peelOf(l *layer, wrappers []*Rule, inner *settled) *settled
 			s.own = permitting[0]
 		}
 	default:
-		s.own, s.badEnvs = leastDisallowed(failing, e.env)
+		s.own, s.badEnvs = leastDisallowed(failing, e.env, s.strict)
 		s.decision, s.rule, s.step, s.deciding = DecisionRefuse, s.own, StepEnvRefusal, []*Rule{s.own}
+		s.loss = nil
 	}
 
 	return s
@@ -786,7 +1024,7 @@ func fieldsAgree(tied []*Rule, chain *settled) bool {
 //
 // Among env refusals, the one missing the fewest variables is named. Then the rule whose whole text
 // sorts first is named.
-func (e *evaluation) settleTie(l *layer, tied []*Rule, chain *settled) *settled {
+func (e *evaluation) settleTie(l *layer, tied []*Rule, strict bool, chain *settled) *settled {
 	type refusal struct {
 		rule *Rule
 		bad  []string
@@ -795,7 +1033,7 @@ func (e *evaluation) settleTie(l *layer, tied []*Rule, chain *settled) *settled 
 
 	var refusals []refusal
 	for _, rule := range tied {
-		if bad := rule.DisallowedEnvs(e.env); len(bad) > 0 {
+		if bad := rule.disallowed(e.env, strict); len(bad) > 0 {
 			refusals = append(refusals, refusal{rule: rule, bad: bad})
 		}
 	}
@@ -804,13 +1042,17 @@ func (e *evaluation) settleTie(l *layer, tied []*Rule, chain *settled) *settled 
 		refusals = append(refusals, refusal{rule: chain.rule, bad: chain.badEnvs, peel: true})
 	}
 
-	s := &settled{offset: l.offset, candidates: slices.Clone(tied), members: rankList(rankedRules(tied))}
+	s := &settled{offset: l.offset, candidates: slices.Clone(tied), members: rankList(rankedRules(tied)), strict: strict}
+	s.sandboxed = slices.ContainsFunc(tied, func(r *Rule) bool { return r.Sandbox != "" })
 
 	deciding := slices.Clone(tied)
 	if chain != nil {
 		s.candidates = append(s.candidates, chain.candidates...)
 		s.members = append(s.members, chain.members...)
 		deciding = append(deciding, chain.deciding...)
+		s.strict = s.strict || chain.strict
+		s.sandboxed = s.sandboxed || chain.sandboxed
+		s.strictWhy = chain.strictWhy
 	}
 	sortRules(deciding)
 	s.deciding = deciding
@@ -856,12 +1098,12 @@ func rankList(items []ranked) []rank {
 // override, the rule closest to permitting it: the one missing the fewest variables,
 // with ties broken by the rule's whole text. The choice does not depend on allow
 // order, which remember re-sorts, so the refusal names the same fix every time.
-func leastDisallowed(rules []*Rule, env map[string]string) (*Rule, []string) {
+func leastDisallowed(rules []*Rule, env map[string]string, strict bool) (*Rule, []string) {
 	var best *Rule
 	var bestBad []string
 
 	for _, rule := range rules {
-		bad := rule.DisallowedEnvs(env)
+		bad := rule.disallowed(env, strict)
 		if best == nil || len(bad) < len(bestBad) ||
 			(len(bad) == len(bestBad) && wholeRuleKey(rule) < wholeRuleKey(best)) {
 			best, bestBad = rule, bad
@@ -882,6 +1124,11 @@ func (e *evaluation) verdict(top *settled) Verdict {
 		BadEnvs:    top.badEnvs,
 		Step:       top.step,
 		Skipped:    e.skipped(),
+		StrictEnv:  top.strict,
+		StrictWhy:  top.strictWhy,
+	}
+	if top.decision == DecisionRefuse {
+		v.SandboxLoss = top.loss
 	}
 
 	if len(top.wrappers) == 0 {
@@ -899,6 +1146,8 @@ func (e *evaluation) verdict(top *settled) Verdict {
 			Step:       s.step,
 			Candidates: s.candidates,
 			PathForm:   pathForm(s.candidates),
+
+			strictAbove: s.strictAbove,
 		})
 	}
 

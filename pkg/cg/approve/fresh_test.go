@@ -179,7 +179,7 @@ func TestLoadFreshAttemptsBothLayers(t *testing.T) {
 	opts := f.options()
 	opts.GlobalPath = unreadableGlobal(t, "version: 1\n")
 
-	fresh := LoadFresh(context.Background(), opts, []byte("version: 3\n"), true)
+	fresh := LoadFresh(context.Background(), opts, []byte("version: 4\n"), true)
 	if fresh.Rules != nil {
 		t.Fatal("got a ruleset from two broken layers")
 	}

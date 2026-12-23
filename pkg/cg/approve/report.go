@@ -133,7 +133,7 @@ func DescribeVerdict(v Verdict, layers []LayerMatches) VerdictInfo {
 	}
 
 	for _, sk := range v.Skipped {
-		res.Skipped = append(res.Skipped, SkipInfo{Offset: sk.Offset, Rule: RuleInfoFor(sk.Rule), Reason: sk.Reason.String()})
+		res.Skipped = append(res.Skipped, SkipInfo{Offset: sk.Offset, Rule: RuleInfoFor(sk.Rule), Reason: sk.String()})
 	}
 
 	return res
@@ -279,7 +279,7 @@ func RuleSection(v Verdict) string {
 		return ""
 	case v.Restricted:
 		return "restrict"
-	case v.Decision == DecisionRun || len(v.BadEnvs) > 0 || lastStep(v) == StepTieRefusal:
+	case v.Decision == DecisionRun || len(v.BadEnvs) > 0 || v.SandboxLoss != nil || lastStep(v) == StepTieRefusal:
 		return "allow"
 	default:
 		return "deny"

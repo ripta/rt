@@ -51,21 +51,6 @@ var warnTests = []warnTest{
 		Project: "version: 1\nallow:\n  - wrapper: [tool, \"-\"]\n",
 	},
 	{
-		Name:    "a wrapper rule on a listed program warns that it has no effect",
-		Project: "version: 1\nallow:\n  - wrapper: [watch]\n",
-		Want:    []WarningKind{WarnBreaksContract},
-	},
-	{
-		Name:    "a listed two-token entry is matched as a leading prefix of the rule",
-		Project: "version: 1\nallow:\n  - wrapper: [docker, exec, -i]\n",
-		Want:    []WarningKind{WarnBreaksContract, WarnDanglingFlag},
-	},
-	{
-		Name:    "a path-form wrapper rule is matched by basename",
-		Project: "version: 1\nallow:\n  - wrapper: [/usr/bin/watch, -n, \"2\"]\n",
-		Want:    []WarningKind{WarnBreaksContract},
-	},
-	{
 		Name:    "a rule shorter than a listed entry still peels most layers and does not warn",
 		Project: "version: 1\nallow:\n  - wrapper: [sudo]\n",
 	},

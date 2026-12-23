@@ -84,18 +84,16 @@ func (rs *Ruleset) Explain(subj Subject, env map[string]string, resolve Resolver
 	e := rs.newEvaluation(subj, env, resolve)
 	v := e.run()
 
-	offsets := []int{0}
-	if len(v.Chain) > 0 {
-		offsets = offsets[:0]
-		for _, cl := range v.Chain {
-			offsets = append(offsets, cl.Offset)
-		}
+	chain := v.Chain
+	if len(chain) == 0 {
+		chain = []ChainLayer{{}}
 	}
 
-	out := make([]LayerMatches, 0, len(offsets))
-	for _, offset := range offsets {
-		l := e.layerAt(offset)
-		out = append(out, LayerMatches{Offset: offset, Argv: l.argv, Matches: explainLayer(matching(e.rs.Allow, l), e.layerPeel(l))})
+	out := make([]LayerMatches, 0, len(chain))
+	for _, cl := range chain {
+		l := e.layerAt(cl.Offset)
+		peel := e.layerPeel(l, cl.strictAbove || l.guardedWhy != "")
+		out = append(out, LayerMatches{Offset: cl.Offset, Argv: l.argv, Matches: explainLayer(matching(e.rs.Allow, l), peel)})
 	}
 
 	return out

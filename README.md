@@ -1141,11 +1141,15 @@ cg carries a built-in list of such programs: `watch`, `ssh`, `su`, `script`,
 `parallel`, `entr -s`, `xterm -e`, `docker exec`, `docker run`, `podman run`,
 `kubectl exec`, `chroot`, `nsenter`, `npx`, `npm exec`, `direnv exec`,
 `mise exec`, `pipenv run`, `nix develop`, and shells outside the default
-deny. A wrapper rule never peels a command headed by one of them. The rule
-still loads, and `cg lint` warns that it has no effect. An `exact` rule on the
-same program still works.
+deny. A wrapper rule on one of them peels only when its own tokens pin a
+spelling that runs the arguments as a command, such as `[direnv, exec, DIR]`.
+A rule with a rejected shape fails the load, and the error says what shape, if
+any, is accepted. A rule that stops partway through an entry, such as
+`[docker]` or `[npm]`, loads but never peels, and `cg check` says why. A rule
+that runs a listed program, other than a flag form such as `sudo -s`, needs a
+`version: 3` file. An `exact` rule on the same program still works.
 
-The list is a backstop. It matches leading tokens, so it misses combined flags
+The list is a backstop. It reads the words of the rule, so it misses combined flags
 such as `sudo -Es` and flags in the middle such as `sudo -u bob -s`. It misses
 unlisted programs too. Tools that load environment variables from project files
 are a residual class, and the list names only the ones above.
@@ -1171,7 +1175,8 @@ an ordinary allow.
 
 An `env` override that sets a dangerous variable such as `PATH` needs a
 `permit_unsafe_envs` entry on every rule in the chain, the wrapper rules and the
-rule that allows the inner command. When every layer permits `PATH` and a bare
+rule that allows the inner command. For a command that runs a listed program,
+every `env` name needs that entry. When every layer permits `PATH` and a bare
 name decides the inner command, the caller's `PATH` chooses the inner binary.
 
 A deny rule that names a path is matched by the basename of its path on an inner
@@ -1429,7 +1434,7 @@ later commands ask again. `cg_info` lists the current session's rules under
 
 An allow rule can name a sandbox. cg then runs its command under a macOS Seatbelt profile.
 The rules still decide whether a command runs. The profile limits what it can reach once it
-does. A file that uses sandboxes must say `version: 2`.
+does. A file that uses sandboxes must say `version: 2` or later.
 
 ```yaml
 version: 2
@@ -1568,7 +1573,7 @@ cg rule add|rm SECTION --kind KIND [--global] [FLAGS] -- TOKENS...
   - `--permit-unsafe-env` is valid on `allow` only.
   - `--sandbox` is valid on an `allow` rule of kind `exact`, `prefix`, `glob`, or `regex`. It is refused on `deny`,
     on `restrict`, and on a `wrapper`. The name must be defined under `sandboxes` in the target file, which must be
-    `version: 2`. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
+    `version: 2` or later. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
   - `--as-basename` is valid on `glob` and `regex` rules only, in any section. It is refused on `exact`, `prefix`,
     and `wrapper`, where the first token's shape already picks the form.
   - `--kind wrapper` is valid in `allow` only.

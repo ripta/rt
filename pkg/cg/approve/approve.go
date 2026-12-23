@@ -119,6 +119,10 @@ type Rule struct {
 	rankCount int
 	rankShape rankShape
 
+	// version is the version of the file the rule came from. It survives the layer merge, since a
+	// wrapper rule on a guarded program peels only from a version 3 file.
+	version int
+
 	tilde       bool
 	tildeHead   string
 	inert       bool
@@ -261,7 +265,7 @@ type MatchResult struct {
 // Loader and merge errors. They are wrapped with the file path and, where a
 // node is available, the offending line.
 var (
-	ErrUnknownVersion     = errors.New("unknown version (expected 1 or 2)")
+	ErrUnknownVersion     = errors.New("unknown version (expected 1, 2, or 3)")
 	ErrUnknownMode        = errors.New("unknown mode (expected enforce, allow-all, or deny-all)")
 	ErrNoRuleKind         = errors.New("rule has no rule-kind key (need one of exact, prefix, wrapper, glob, or regex)")
 	ErrMultipleRuleKinds  = errors.New("rule has more than one rule-kind key")

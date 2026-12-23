@@ -72,7 +72,7 @@ func parseDocument(raw []byte, env *tildeEnv) (*yaml.Node, *Document, error) {
 // version means the rest of the document cannot be trusted to have decoded
 // against the expected shape at all.
 func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
-	if doc.Version != 1 && doc.Version != 2 {
+	if doc.Version < 1 || doc.Version > guardedVersion {
 		return ErrUnknownVersion
 	}
 
@@ -80,7 +80,7 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 
 	root := rootMapping(node)
 
-	if doc.Version == 2 {
+	if doc.Version >= 2 {
 		errs = append(errs, strictKeys(root)...)
 		errs = append(errs, validateSandboxes(root, doc)...)
 	} else if sandboxes := findMapValue(root, "sandboxes"); sandboxes != nil {
@@ -189,7 +189,7 @@ func validateRule(entry *yaml.Node, rule *Rule, section ruleSection, version int
 
 	if hasSandbox {
 		switch {
-		case version != 2:
+		case version < 2:
 			return fmt.Errorf("line %d: %w", line, ErrSandboxNeedsV2)
 		case section != sectionAllow || kinds[0] == KindWrapper:
 			return fmt.Errorf("line %d: %w", line, ErrSandboxNotOnPlain)
@@ -200,7 +200,12 @@ func validateRule(entry *yaml.Node, rule *Rule, section ruleSection, version int
 		}
 	}
 
-	rule.kind = kinds[0]
+	rule.kind, rule.version = kinds[0], version
+	if rule.kind == KindWrapper {
+		if err := lintLoadedRule(rule, version, line); err != nil {
+			return err
+		}
+	}
 	if section == sectionAllow && dashFirstToken(rule) {
 		return fmt.Errorf("line %d: %w", line, ErrDashFirstToken)
 	}

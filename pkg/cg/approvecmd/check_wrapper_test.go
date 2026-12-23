@@ -10,7 +10,7 @@ import (
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
-const wrapperRules = "version: 1\nallow:\n  - wrapper: [nice, -n, \"19\"]\n  - prefix: [echo]\n  - wrapper: [watch]\n"
+const wrapperRules = "version: 1\nallow:\n  - wrapper: [nice, -n, \"19\"]\n  - prefix: [echo]\n"
 
 func TestCheckWrapperRunsInnerAllow(t *testing.T) {
 	out, err := runCheck(t, t.TempDir(), wrapperRules, "--", "nice", "-n", "19", "echo", "hi")
@@ -57,11 +57,14 @@ func TestCheckWrapperJSONCarriesChain(t *testing.T) {
 }
 
 func TestCheckWrapperExplainsWhyItDidNotPeel(t *testing.T) {
-	out, err := runCheck(t, t.TempDir(), wrapperRules, "--", "watch", "echo", "hi")
+	// A rule that stops short of a listed shape loads, and does not peel.
+	short := "version: 3\nallow:\n  - wrapper: [docker]\n"
+
+	out, err := runCheck(t, t.TempDir(), short, "--", "docker", "echo", "hi")
 	if exitCode(t, err) != 3 {
 		t.Fatalf("exit code = %d, want 3; out = %s", exitCode(t, err), out)
 	}
-	if !strings.Contains(out, "wrapper [watch] did not peel at offset 0") || !strings.Contains(out, "breaks the wrapper contract") {
+	if !strings.Contains(out, "wrapper [docker] did not peel at offset 0") || !strings.Contains(out, "breaks the wrapper contract") {
 		t.Errorf("output should explain the listed program:\n%s", out)
 	}
 
