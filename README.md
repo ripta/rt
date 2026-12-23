@@ -1297,14 +1297,16 @@ any task counts, even a late one, or one for an id cg does not know. Any answer 
 update never revives a task whose deadline has passed. cg judges every deadline on its own clock. The 5 minutes is
 fixed. At expiry the task completes with an error result. It is the refusal with reason `unanswered`, and nothing runs.
 Remembers from forms the user already accepted are written. The exception is a round that is stale, or that the rules
-now refuse. Then none is written, and the refusal says so. Every task-backed form states in its header when it expires.
+now refuse. Then none is written, and the refusal says so. Every task-backed form states when it expires, on the last
+line of its message.
 
 At 80 columns, Claude Code cuts a form's header line after 73 characters, and shows only the first three lines of its
-message. The header holds the expiry notice, which reads "Claude kept working. Expires 5m after last answer, not before
-20:41 PST." A task-backed form therefore does not show the working directory. It does not show the "Allow this command
-in" question, the "Approval n of m" position of a pool, or the "needs another look" mark of a second-round form either.
-The synchronous form shows all four. A one-command form showed its command. A two-command probe form showed both. No
-pool form was measured. No terminal wider than 80 columns was.
+message. A task-backed form leads with the same question line as the synchronous form, which names the working
+directory. Its commands follow, one per line. The expiry notice is the last line, and reads "Claude kept working. Expires
+5m after last answer, not before 20:41 PST." A one-command form has three lines, so it shows the notice. A form with two
+or more commands does not show it at 80 columns. A late answer to such a form is still refused with the time the task
+expired. This order has not been measured live. The earlier order, with the notice first, was: a one-command form showed
+its command, and a two-command probe form showed both. No pool form was measured. No terminal wider than 80 columns was.
 
 Claude Code showed one form at a time. It sent no `tasks/get` while a form was on screen. Observed on 2026-12-10, in a
 build whose version was not recorded. The task still expires on cg's clock at its deadline. Claude Code does not see

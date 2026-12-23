@@ -217,9 +217,17 @@ func TestApprovalTaskOffersTheFirstRound(t *testing.T) {
 		t.Fatalf("inputRequests = %v, want approval-1", w.InputRequests)
 	}
 
-	want := "Claude kept working. Expires 5m after last answer, not before 04:05 PST. "
-	if !strings.HasPrefix(form.Message, want) {
-		t.Errorf("message = %q, want prefix %q", form.Message, want)
+	lines := strings.Split(form.Message, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("message has %d lines, want the question, the command, and the notice:\n%s", len(lines), form.Message)
+	}
+
+	if !strings.HasPrefix(lines[0], "Allow this command in ") {
+		t.Errorf("header line = %q, want the question first", lines[0])
+	}
+
+	if want := "Claude kept working. Expires 5m after last answer, not before 04:05 PST."; lines[2] != want {
+		t.Errorf("third line = %q, want %q", lines[2], want)
 	}
 
 	if form.Mode != "form" {
@@ -1002,9 +1010,9 @@ func TestApprovalTaskDeclinedDivergenceDoesNotEndTheTask(t *testing.T) {
 }
 
 // TestApprovalTaskTwoCommandFormKeepsItsLines pins the form layout Claude Code needs. It shows three
-// message lines and cuts the header line at 80 columns. A form that lists two commands has the
-// question on the header line with the notice, then one line per command. A change that gave the
-// notice a line of its own would push a command out of view and fail this test.
+// message lines at 80 columns. The question and the working directory lead, then one line per
+// command, and the notice comes last. On a two-command form the notice is the line that falls out of
+// view. A change that put the notice first would hide the working directory and fail this test.
 func TestApprovalTaskTwoCommandFormKeepsItsLines(t *testing.T) {
 	const visibleLines = 3
 
@@ -1014,16 +1022,20 @@ func TestApprovalTaskTwoCommandFormKeepsItsLines(t *testing.T) {
 	forms := withTaskNotice(mcpsdk.InputRequestMap{"approval-1": &mcpsdk.ElicitParams{Message: message}}, notice)
 
 	lines := strings.Split(forms["approval-1"].Message, "\n")
-	if len(lines) != visibleLines {
-		t.Fatalf("message has %d lines, want %d:\n%s", len(lines), visibleLines, forms["approval-1"].Message)
+	if len(lines) != visibleLines+1 {
+		t.Fatalf("message has %d lines, want %d:\n%s", len(lines), visibleLines+1, forms["approval-1"].Message)
 	}
 
-	if !strings.HasPrefix(lines[0], notice+". Allow 2 commands in /work?") {
-		t.Errorf("header line = %q, want the notice and then the question", lines[0])
+	if !strings.HasPrefix(lines[0], "Allow 2 commands in /work?") {
+		t.Errorf("header line = %q, want the question", lines[0])
 	}
 
 	if lines[1] != "echo hi" || lines[2] != "printf x" {
 		t.Errorf("command lines = %q, %q; want each command on its own line", lines[1], lines[2])
+	}
+
+	if lines[3] != notice+"." {
+		t.Errorf("last line = %q, want the notice", lines[3])
 	}
 }
 
