@@ -33,7 +33,8 @@ type wrapperEntry struct {
 	// reason completes a sentence that starts with words.
 	reason string
 
-	// usage is the accepted shape. It is empty for an entry that accepts none.
+	// usage is the accepted shape, spelled with the entry's own words. It is empty for an entry that
+	// accepts none.
 	usage string
 
 	// shape reads the rule's tokens after words. It returns how many of them belong to the shape.
@@ -61,12 +62,16 @@ var remotePrograms = []string{"docker", "docker-compose", "podman", "kubectl", "
 
 func buildWrapperEntries() []wrapperEntry {
 	var entries []wrapperEntry
-	add := func(reason, usage string, shape func([]string) (int, bool), words ...[]string) {
+	add := func(reason string, usage usageFunc, shape func([]string) (int, bool), words ...[]string) {
 		for _, w := range words {
-			entries = append(entries, wrapperEntry{words: w, reason: reason, usage: usage, shape: shape})
+			entry := wrapperEntry{words: w, reason: reason, shape: shape}
+			if usage != nil {
+				entry.usage = usage(strings.Join(w, ", "))
+			}
+			entries = append(entries, entry)
 		}
 	}
-	never := func(reason string, words ...[]string) { add(reason, "", nil, words...) }
+	never := func(reason string, words ...[]string) { add(reason, nil, nil, words...) }
 
 	never("runs its command through a shell on another host", []string{"ssh"})
 	never("runs its arguments through a shell", []string{"su"}, []string{"sudo", "-s"}, []string{"sudo", "-i"},
@@ -77,54 +82,58 @@ func buildWrapperEntries() []wrapperEntry {
 		[]string{"ksh"}, []string{"csh"}, []string{"tcsh"})
 	never("runs a Pipfile script of the same name instead of the command", []string{"pipenv", "run"})
 
-	add("runs its command through sh -c without -x", "[watch, -x]", shapeFlag("-x"), []string{"watch"})
+	add("runs its command through sh -c without -x", shaped("-x", ""), shapeFlag("-x"), []string{"watch"})
 
-	add("runs a command only after a directory", "[direnv, exec, DIR]", shapeOneToken, []string{"direnv", "exec"})
+	add("runs a command only after a directory", shaped("DIR", ""), shapeOneToken, []string{"direnv", "exec"})
 
 	add("reads options before the container, so the rule must name the container",
-		"[docker, exec, CONTAINER], with any options written --name=value before CONTAINER",
+		shaped("CONTAINER", ", with any options written --name=value before CONTAINER"),
 		shapeTarget, []string{"docker", "exec"}, []string{"docker", "container", "exec"},
-		[]string{"docker", "compose", "exec"})
+		[]string{"podman", "exec"}, []string{"podman", "container", "exec"})
 	add("reads options before the service, so the rule must name the service",
-		"[docker-compose, exec, SERVICE], with any options written --name=value before SERVICE",
-		shapeTarget, []string{"docker-compose", "exec"})
-	add("reads options before the container, so the rule must name the container",
-		"[podman, exec, CONTAINER], with any options written --name=value before CONTAINER",
-		shapeTarget, []string{"podman", "exec"}, []string{"podman", "container", "exec"})
+		shaped("SERVICE", ", with any options written --name=value before SERVICE"),
+		shapeTarget, []string{"docker", "compose", "exec"}, []string{"docker-compose", "exec"})
 
 	add("reads options before the new root, so the rule must name the root",
-		"[chroot, NEWROOT], with any options written --name=value before NEWROOT", shapeTarget, []string{"chroot"})
+		shaped("NEWROOT", ", with any options written --name=value before NEWROOT"), shapeTarget, []string{"chroot"})
 
-	add("needs -- after the pod to end its own flags", "[kubectl, exec, POD, --]", shapeKubectlExec,
+	add("needs -- after the pod to end its own flags", shaped("POD, --", ""), shapeKubectlExec,
 		[]string{"kubectl", "exec"})
 
 	add("runs the image's entrypoint, which reads the arguments instead of running them",
-		"[docker, run, --entrypoint=, IMAGE], with any other options written --name=value", shapeRun,
-		[]string{"docker", "run"}, []string{"docker", "container", "run"})
-	add("runs the image's entrypoint, which reads the arguments instead of running them",
-		"[podman, run, --entrypoint=, IMAGE], with any other options written --name=value", shapeRun,
+		shaped("--entrypoint=, IMAGE", ", with any other options written --name=value"), shapeRun,
+		[]string{"docker", "run"}, []string{"docker", "container", "run"},
 		[]string{"podman", "run"}, []string{"podman", "container", "run"})
 
-	add("reads a package spec instead of a command without --package=", "[npx, --package=PKG]",
-		shapeNpx, []string{"npx"})
-	add("reads a package spec instead of a command without --package= and --",
-		"[npm, exec, --package=PKG, --]", shapeNpmExec, []string{"npm", "exec"}, []string{"npm", "x"})
+	add("reads a package spec instead of a command without --package=", shaped("--package=PKG", ""), shapeNpx,
+		[]string{"npx"})
+	add("reads a package spec instead of a command without --package= and --", shaped("--package=PKG, --", ""),
+		shapeNpmExec, []string{"npm", "exec"}, []string{"npm", "x"})
 
 	add("reads options until --, so the rule must end its flags there",
-		"[tmux, new-session, FLAGS, --], with each flag's value attached to it", shapeTmux,
+		shaped("FLAGS, --", ", with each flag's value attached to it"), shapeTmux,
 		[]string{"tmux", "new-session"}, []string{"tmux", "new"})
 
 	add("reads an optional value only when it is attached, so the rule must end its options with --",
-		"[nsenter, --target=PID, ..., --], with long options only", shapeNsenter, []string{"nsenter"})
+		shaped("--target=PID, ..., --", ", with long options only"), shapeNsenter, []string{"nsenter"})
 
 	add("runs a command string through a shell with -c, and reads tool names until --",
-		"[mise, exec, --], with any tools and --name=value options before --", shapeMise,
+		shaped("--", ", with any tools and --name=value options before --"), shapeMise,
 		[]string{"mise", "exec"}, []string{"mise", "x"})
 
-	add("starts an interactive shell without -c", "[nix, develop, -c] or [nix, develop, INSTALLABLE, --command]",
-		shapeNixDevelop, []string{"nix", "develop"})
+	add("starts an interactive shell without -c", func(words string) string {
+		return "[" + words + ", -c] or [" + words + ", INSTALLABLE, --command]"
+	}, shapeNixDevelop, []string{"nix", "develop"})
 
 	return entries
+}
+
+// usageFunc spells an accepted shape for one spelling of an entry's words.
+type usageFunc func(words string) string
+
+// shaped is the usage of a shape that is the entry's words and then rest, with a note after it.
+func shaped(rest, note string) usageFunc {
+	return func(words string) string { return "[" + words + ", " + rest + "]" + note }
 }
 
 func guardedFrom(entries []wrapperEntry) []string {
@@ -281,11 +290,16 @@ func shapeNixDevelop(rest []string) (int, bool) {
 // basename first, then the basenames of the files it resolves to.
 type programNames []string
 
-// ruleNames reads the names from a rule's own tokens, which is all a load can know.
+// textNames reads the name at a position from a rule's own tokens, which is all a load can know.
+func textNames(tokens []string) func(int) programNames {
+	return func(i int) programNames { return programNames{filepath.Base(tokens[i])} }
+}
+
+// ruleNames reads the name of every token from its text.
 func ruleNames(tokens []string) []programNames {
 	out := make([]programNames, len(tokens))
-	for i, token := range tokens {
-		out[i] = programNames{filepath.Base(token)}
+	for i := range tokens {
+		out[i] = textNames(tokens)(i)
 	}
 
 	return out
@@ -399,24 +413,50 @@ func entryAt(tokens []string, i int, names programNames) (entryMatch, bool) {
 
 // lintWrapper judges a wrapper rule's tokens, and returns why it is rejected, or "" when it is not.
 // names holds the program names at each position.
+func lintWrapper(tokens []string, names []programNames) string {
+	why, _ := readRule(tokens, func(i int) programNames { return names[i] })
+
+	return why
+}
+
+// readRule walks a wrapper rule's tokens. It returns why the rule is rejected, or "", and the program
+// names at each position that may be a program. nameAt is asked only for those positions.
+//
+// A '-' token after the first is no program, and neither is a token that an accepted entry consumes:
+// its subcommand words and its shape's operands, such as a directory or a container. Those keep a nil
+// entry, so no guard reads them. A rejected rule has every token from the fault on read.
 //
 // An entry is read at every position, so a listed program behind another wrapper is judged too. A
 // rule that stops part way through an entry, such as [docker], would let the rest of the entry come
 // from the command. That is rejected at the head of the rule and after a complete shape. In the
 // middle of a rule only a whole entry counts, so [sudo, -g, docker] is not judged.
-func lintWrapper(tokens []string, names []programNames) string {
+func readRule(tokens []string, nameAt func(int) programNames) (string, []programNames) {
 	boundary, afterShape := true, false
+	names := make([]programNames, len(tokens))
+
+	// reading fills the names from i on, for a rule that is already rejected.
+	reading := func(i int, why string) (string, []programNames) {
+		for ; i < len(tokens); i++ {
+			if names[i] == nil && (i == 0 || !strings.HasPrefix(tokens[i], "-")) {
+				names[i] = nameAt(i)
+			}
+		}
+
+		return why, names
+	}
 
 	for i := 0; i < len(tokens); {
 		if i > 0 && strings.HasPrefix(tokens[i], "-") {
 			if afterShape {
-				return fmt.Sprintf("%s follows a complete shape, so the wrapper reads it as its own option", tokens[i])
+				return reading(i, fmt.Sprintf("%s follows a complete shape, so the wrapper reads it as its own option",
+					tokens[i]))
 			}
 			boundary = false
 			i++
 			continue
 		}
 
+		names[i] = nameAt(i)
 		m, ok := entryAt(tokens, i, names[i])
 
 		// A rejection that follows from the file a program resolves to says so.
@@ -431,18 +471,18 @@ func lintWrapper(tokens []string, names []programNames) string {
 		switch {
 		case ok && !m.partial:
 			if m.entry.shape == nil {
-				return reject()
+				return reading(i, reject())
 			}
 			n, fits := m.entry.shape(tokens[m.end:])
 			if !fits {
-				return reject()
+				return reading(i, reject())
 			}
 			i = m.end + n
 			boundary, afterShape = true, true
 
 		case ok && boundary:
-			return fmt.Sprintf("the rule stops partway through an entry such as %s, so the command would supply "+
-				"the rest. %s", m.entry.name(), reject())
+			return reading(i, fmt.Sprintf("the rule stops partway through an entry such as %s, so the command would "+
+				"supply the rest. %s", m.entry.name(), reject()))
 
 		default:
 			boundary, afterShape = false, false
@@ -450,7 +490,7 @@ func lintWrapper(tokens []string, names []programNames) string {
 		}
 	}
 
-	return ""
+	return "", names
 }
 
 // rejection says why an entry's program is rejected, and what would be accepted.
@@ -468,7 +508,8 @@ func guardedWrapper(rule *Rule) bool {
 		return false
 	}
 
-	_, ok := named(rule.Wrapper, ruleNames(rule.Wrapper), guardedPrograms)
+	_, names := readRule(rule.Wrapper, textNames(rule.Wrapper))
+	_, ok := named(rule.Wrapper, names, guardedPrograms)
 
 	return ok
 }
@@ -481,11 +522,11 @@ func lintLoadedRule(rule *Rule, version int, line int) error {
 		return nil
 	}
 
-	names := ruleNames(tokens)
+	why, names := readRule(tokens, textNames(tokens))
 	label := describeRule(rule)
 
 	var errs []error
-	if why := lintWrapper(tokens, names); why != "" {
+	if why != "" {
 		by := ""
 		if strings.ContainsRune(tokens[0], filepath.Separator) {
 			by = " A path is judged by the name of its file."
@@ -507,11 +548,12 @@ type wrapperFault struct {
 }
 
 // judgePeel checks a matching wrapper rule against the programs the command actually runs. argv is
-// the layer's whole argv, tokens of which the rule peels, and names the names at each of those.
-func judgePeel(rule *Rule, argv []string, names []programNames) (wrapperFault, bool) {
+// the layer's whole argv, tokens of which the rule peels. why and names are readRule's answer for
+// those tokens.
+func judgePeel(rule *Rule, argv []string, why string, names []programNames) (wrapperFault, bool) {
 	tokens := argv[:len(names)]
 
-	if why := lintWrapper(tokens, names); why != "" {
+	if why != "" {
 		return wrapperFault{reason: SkipContract, detail: why}, true
 	}
 
