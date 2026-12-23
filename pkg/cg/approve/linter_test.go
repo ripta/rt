@@ -26,6 +26,8 @@ var shapeTests = []shapeTest{
 	{rule: "sudo"},
 	{rule: "sudo -u bob"},
 	{rule: "sudo -g docker"},
+	{rule: "sudo -u ssh", rejected: true},
+	{rule: "sudo --user=ssh"},
 	{rule: "flock -c", rejected: true},
 	{rule: "flock /tmp/l"},
 	{rule: "nix-shell --run", rejected: true},
@@ -63,6 +65,7 @@ var shapeTests = []shapeTest{
 	{rule: "nice watch", rejected: true},
 
 	{rule: "docker exec web"},
+	{rule: "docker exec web --", rejected: true},
 	{rule: "docker exec --user=root web"},
 	{rule: "docker --context=default exec web"},
 	{rule: "docker exec", rejected: true},
