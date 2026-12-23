@@ -131,14 +131,14 @@ func TestHandleRunAutoTimeout(t *testing.T) {
 			}
 			appendStatsTestRuns(t, h, runs)
 
-			_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+			_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 				Command:         test.Argv,
 				Cwd:             dir,
 				WaitTimeoutMs:   test.Explicit,
 				WaitTimeoutAuto: true,
 			})
 			if err != nil {
-				t.Fatalf("handleRun: %v", err)
+				t.Fatalf("runWithTasks: %v", err)
 			}
 			if out.WaitTimeoutMsUsed != test.Want {
 				t.Errorf("WaitTimeoutMsUsed = %d, want %d", out.WaitTimeoutMsUsed, test.Want)
@@ -154,12 +154,12 @@ func TestHandleRunWithoutAutoKeepsDefault(t *testing.T) {
 		{ID: "AAAAA1", Argv: []string{"echo", "plain"}, Cwd: dir, DurationMs: 500000},
 	})
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"echo", "plain"},
 		Cwd:     dir,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.WaitTimeoutMsUsed != defaultWaitTimeoutMs {
 		t.Errorf("WaitTimeoutMsUsed = %d, want %d", out.WaitTimeoutMsUsed, defaultWaitTimeoutMs)
@@ -174,13 +174,13 @@ func TestHandleRunTimeoutCarriesHistory(t *testing.T) {
 		{ID: "AAAAA2", Argv: []string{"sleep", "1"}, Cwd: dir, Day: 1, DurationMs: 3000},
 	})
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:       []string{"sleep", "1"},
 		Cwd:           dir,
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Fatalf("TimedOut = false, want true")
@@ -201,13 +201,13 @@ func TestHandleRunTimeoutCarriesHistory(t *testing.T) {
 func TestHandleRunTimeoutWithoutHistoryOmitsIt(t *testing.T) {
 	newStatsTestHistory(t)
 
-	_, out, err := handleRun(context.Background(), nil, nil, nil, runOrigin{}, runInput{
+	_, out, err := runWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runInput{
 		Command:       []string{"sleep", "1"},
 		Cwd:           canonicalTempDir(t),
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Fatalf("TimedOut = false, want true")
@@ -298,7 +298,7 @@ func TestRunManyAutoTimeout(t *testing.T) {
 			dir := canonicalTempDir(t)
 			seedPoolAutoHistory(t, h, dir, test)
 
-			_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+			_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 				Commands:        poolTestCommands,
 				Repeat:          3,
 				Parallelism:     2,
@@ -307,7 +307,7 @@ func TestRunManyAutoTimeout(t *testing.T) {
 				WaitTimeoutAuto: true,
 			})
 			if err != nil {
-				t.Fatalf("handleRunMany: %v", err)
+				t.Fatalf("runManyWithTasks: %v", err)
 			}
 			if out.WaitTimeoutMsUsed != test.Want {
 				t.Errorf("WaitTimeoutMsUsed = %d, want %d", out.WaitTimeoutMsUsed, test.Want)
@@ -326,14 +326,14 @@ func TestRunManyAutoTimeoutUsesClampedParallelism(t *testing.T) {
 	// The pool has 2 runs, so a requested parallelism of 8 is recorded as 2.
 	appendPoolTestRecord(t, h, dir, poolTestCommands, 1, 2, 100000)
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:        poolTestCommands,
 		Parallelism:     8,
 		Cwd:             dir,
 		WaitTimeoutAuto: true,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if out.WaitTimeoutMsUsed != 150000 {
 		t.Errorf("WaitTimeoutMsUsed = %d, want 150000", out.WaitTimeoutMsUsed)
@@ -347,13 +347,13 @@ func TestRunManyTimeoutCarriesHistory(t *testing.T) {
 	sleepCommands := [][]string{{"sleep", "1"}}
 	appendPoolTestRecord(t, h, dir, sleepCommands, 1, 1, 7000)
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:      sleepCommands,
 		Cwd:           dir,
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Fatalf("TimedOut = false, want true")
@@ -376,14 +376,14 @@ func TestRunManyTimeoutEstimateCarriesOnlyMax(t *testing.T) {
 		{ID: "MEMBR1", Argv: []string{"sleep", "1"}, Cwd: dir, DurationMs: 4000, Parallelism: 1},
 	})
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:      [][]string{{"sleep", "1"}},
 		Repeat:        2,
 		Cwd:           dir,
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if !out.TimedOut {
 		t.Fatalf("TimedOut = false, want true")
@@ -400,13 +400,13 @@ func TestRunManyTimeoutEstimateCarriesOnlyMax(t *testing.T) {
 func TestRunManyTimeoutWithoutHistoryOmitsIt(t *testing.T) {
 	newStatsTestHistory(t)
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands:      [][]string{{"sleep", "1"}},
 		Cwd:           canonicalTempDir(t),
 		WaitTimeoutMs: 150,
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if out.ElapsedMs == nil {
 		t.Errorf("ElapsedMs = nil, want a value")
@@ -421,12 +421,12 @@ func TestRunManyTimeoutWithoutHistoryOmitsIt(t *testing.T) {
 func TestRunManyFinishedCarriesNoTimedOutFields(t *testing.T) {
 	newStatsTestHistory(t)
 
-	_, out, err := handleRunMany(context.Background(), nil, nil, nil, runOrigin{}, runManyInput{
+	_, out, err := runManyWithTasks(context.Background(), nil, nil, nil, runOrigin{}, nil, runManyInput{
 		Commands: [][]string{{"echo", "done"}},
 		Cwd:      canonicalTempDir(t),
 	})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if out.ElapsedMs != nil || out.History != nil {
 		t.Errorf("elapsed/history = %v/%+v, want none on a finished pool", out.ElapsedMs, out.History)

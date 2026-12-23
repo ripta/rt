@@ -79,7 +79,7 @@ func runServer(cmd *cobra.Command, opts *serverOptions) error {
 		return fmt.Errorf("recording the cg executable: %w", err)
 	}
 
-	s, err := newServer(v, time.Now(), sessionID, g, supervisor)
+	s, err := newServer(v, time.Now(), sessionID, g, supervisor, withTaskProbeLog(os.Getenv(taskProbeLogEnv)))
 	if err != nil {
 		return err
 	}
@@ -103,13 +103,17 @@ func rulesInstructions(invocation string) string {
 //
 // A blocking call stays alive past the client's idle timeout because cg mcp sends progress
 // notifications while it waits.
-const baseServerInstructions = `For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
+const baseServerInstructions = `Use cg_run or cg_run_many for builds, tests, and other slow or noisy commands. They save the full output, so don't pipe to tail or redirect to a file. They start no shell, so | and > would be passed as literal arguments. Use your shell tool for quick lookups, pipelines, and loops over quick commands.
+
+For a long-running command, call cg_run or cg_run_many synchronously and set wait_timeout_ms above the expected duration. The default is 60000, which is shorter than most builds and test suites.
 
 Do not guess the expected duration. Call cg_stats with the command to see how long earlier runs took, or set wait_timeout_auto so cg sizes the wait from that history. An explicit wait_timeout_ms wins over wait_timeout_auto. The response reports the value used as wait_timeout_ms_used.
 
 A response that timed out carries elapsed_ms and, when earlier runs exist, history. Use them to size the next cg_wait timeout.
 
-If the client moves the call to the background, keep working or end the turn. Do not poll with cg_wait. The client delivers the result when the run finishes.
+If the client moves the call to the background, keep working or end the turn. Do not poll a backgrounded call with cg_wait. The client delivers the result when the run finishes.
+
+A call that needs approval may return as a task before the user answers. Its command has not run yet. Do not call the tool again for that command while the task waits, since that stacks a second approval. The task completes with the command's result once it has run. It completes with a refusal, and nothing ran, when the user declines or the approval expires. When a task result reports a timed-out wait, the run goes on. Resume it with cg_wait on the run id in that result.
 
 Use wait=false only to run other work alongside the command. Use cg_wait to resume a run whose original call was lost, such as after a client restart. Runs are recorded on disk, so the ID stays valid.
 
@@ -122,14 +126,44 @@ type runOrigin struct {
 	Supervisor *model.ExecIdentity
 }
 
+// taskProbeLogEnv names the file the task probe appends its events to. The probe's in-memory log
+// dies with the server, so a run that restarts the server sets it to read the log afterwards.
+const taskProbeLogEnv = "CG_TASK_TEST_LOG"
+
+// serverOption adjusts a server newServer builds. Tests that need none pass none.
+type serverOption func(*serverConfig)
+
+type serverConfig struct {
+	taskProbeLog string
+
+	// now and loc are the clock and the zone every task reads. No task code calls time.Now or
+	// time.Local, so a test fixes both.
+	now func() time.Time
+	loc *time.Location
+}
+
+// withClock sets the clock and the zone the task layer and the approval forms use.
+func withClock(now func() time.Time, loc *time.Location) serverOption {
+	return func(c *serverConfig) { c.now, c.loc = now, loc }
+}
+
+func withTaskProbeLog(path string) serverOption {
+	return func(c *serverConfig) { c.taskProbeLog = path }
+}
+
 // newServer constructs a fully-registered MCP server. Pulled out so tests can
 // drive it without going through stdio. startedAt is the server's start time
 // and sessionID names this server process; both are reported by cg_info and
 // fixed for the process's lifetime. supervisor is the cg executable recorded at start, checked
 // before every spawn.
-func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity) (*mcpsdk.Server, error) {
-	// The tasks extension is advertised for the cg_task_test probe, the only tool that answers with
-	// a task. Logging is listed because setting capabilities replaces the SDK's default, which is
+func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervisor *model.ExecIdentity, opts ...serverOption) (*mcpsdk.Server, error) {
+	cfg := serverConfig{now: time.Now, loc: time.Local}
+	for _, opt := range opts {
+		opt(&cfg)
+	}
+
+	// The tasks extension is advertised for the tools that answer with a task, through the task layer
+	// registered below. Logging is listed because setting capabilities replaces the SDK's default, which is
 	// logging alone.
 	caps := &mcpsdk.ServerCapabilities{Logging: &mcpsdk.LoggingCapabilities{}}
 	caps.AddExtension(tasksExtension, map[string]any{})
@@ -138,10 +172,19 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 		Instructions: serverInstructions(g.invocationName()),
 		Capabilities: caps,
 	})
+	layer := newTaskLayer(cfg.now)
+	if err := layer.register(s); err != nil {
+		return nil, fmt.Errorf("registering the task methods: %w", err)
+	}
+
 	reg := newRunRegistry()
 	origin := runOrigin{SessionID: sessionID, Supervisor: supervisor}
-	registerRun(s, reg, g, origin)
-	registerRunMany(s, reg, g, origin)
+
+	// One set of offers serves both tools, since building it points the layer's unknown-id lookup at
+	// it. A second one would replace the first.
+	tasks := newTaskApprovals(layer, cfg.loc)
+	registerRun(s, reg, g, origin, tasks)
+	registerRunMany(s, reg, g, origin, tasks)
 	registerList(s)
 	registerMeta(s)
 	registerStats(s)
@@ -157,9 +200,13 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerInfo(s, v, startedAt, sessionID, g)
 	registerCheck(s, g, origin)
 
-	if err := registerTaskTest(s, newTaskProbe(time.Now)); err != nil {
-		return nil, fmt.Errorf("registering %s: %w", taskProbeTool, err)
+	probe := newTaskProbe(layer)
+	probe.logPath = cfg.taskProbeLog
+	if probe.logPath != "" {
+		probe.record(taskEvent{Method: "server", Detail: fmt.Sprintf("started, pid %d", os.Getpid())})
 	}
+
+	registerTaskTest(s, probe)
 
 	return s, nil
 }

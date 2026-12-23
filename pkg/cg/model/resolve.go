@@ -520,7 +520,7 @@ func lsRowToJSON(r lsRow) lsJSONRun {
 			ID:         r.id,
 			State:      RunStateFailed,
 			Debug:      r.debug,
-			metaFields: metaFields{Command: r.debug.Command, Cwd: r.debug.Cwd, SessionID: r.debug.SessionID},
+			metaFields: metaFields{Command: r.debug.Command, Cwd: r.debug.Cwd, SessionID: r.debug.SessionID, TaskInfo: r.debug.TaskInfo},
 		}
 	case r.meta != nil:
 		return lsJSONRun{ID: r.id, State: RunStateFinished, metaFields: metaFieldsFrom(r.meta)}

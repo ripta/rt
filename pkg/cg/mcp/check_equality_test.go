@@ -200,7 +200,7 @@ func TestCheckLiveEqualsRunAcrossGateFixtures(t *testing.T) {
 				resolved, _ := model.ResolveCommand(argv, "")
 				call := approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}, Env: env, CanPrompt: canPrompt, MultiRound: true}
 
-				outcome, runErr := g.check(call)
+				outcome, runErr := g.checkOffering(call, nil)
 				assertVerdictIsRun(t, out.Commands[0].Live, outcome, runErr)
 			})
 		}

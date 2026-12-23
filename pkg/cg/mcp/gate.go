@@ -103,6 +103,10 @@ type approvalCall struct {
 	// a second round needs. Older clients get one round only.
 	MultiRound bool
 
+	// KeyLimit, when positive, is how many forms a second round may ask. A failed edit past it is
+	// skipped with a warning, as on a client that gets no second round. Zero means no limit.
+	KeyLimit int
+
 	State     string
 	Responses mcpsdk.InputResponseMap
 }
@@ -162,6 +166,13 @@ type gateOutcome struct {
 	// NestedApproved lists the commands whose nested sandbox the user agreed, at this round's prompt,
 	// to run without. It carries the answer from the round to the final outcome.
 	NestedApproved []int
+
+	// Again is the next round, when the answers ask for one. It is not stored. The pending path stores
+	// it and returns it as Pending. A task keeps it on its own record.
+	Again *approvalRound
+
+	// Offered says a roundOffer took the first round, so the call has no result of its own.
+	Offered bool
 }
 
 // skipAt returns why the i-th command runs without its sandbox's profile, or empty when it applies
@@ -183,7 +194,12 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 	return nil
 }
 
-// check evaluates every command in the call. A nil error with a nil Pending permits execution of
+// roundOffer receives the first round of a call that needs approval, before it is stored. It returns
+// true when it took the round, so the gate stores nothing and returns Offered. It runs with no lock of
+// the gate, the session layer, or the rules file held, so it may take any lock of its own.
+type roundOffer func(round approvalRound) bool
+
+// checkOffering evaluates every command in the call. A nil error with a nil Pending permits execution of
 // all of them. A refusal error blocks the whole call, and every one ends with the trailer
 // refusalTrailer formats. An error that no site gave a code to reports as internal.
 //
@@ -193,8 +209,11 @@ func (o gateOutcome) sandboxAt(i int) *approve.Sandbox {
 //
 // A retry reads its forms even when no command needs a prompt any more. A form whose commands are
 // all allowed now can still carry a remember to save.
-func (g *gate) check(call approvalCall) (gateOutcome, error) {
-	outcome, err := g.checkCall(call)
+//
+// A caller that can take a first round into something other than the pending store, such as a
+// task, passes an offer hook. A nil offer stores the round in the pending store.
+func (g *gate) checkOffering(call approvalCall, offer roundOffer) (gateOutcome, error) {
+	outcome, err := g.checkCall(call, offer)
 	if err != nil {
 		return gateOutcome{}, asRefusal(call, err)
 	}
@@ -202,18 +221,23 @@ func (g *gate) check(call approvalCall) (gateOutcome, error) {
 	return outcome, nil
 }
 
-func (g *gate) checkCall(call approvalCall) (gateOutcome, error) {
+func (g *gate) checkCall(call approvalCall, offer roundOffer) (gateOutcome, error) {
 	if g == nil || (g.blindlyAllow && g.store == nil) {
 		return gateOutcome{}, nil
 	}
 
-	var entry *pendingEntry
 	if call.State != "" {
-		var err error
-		entry, err = g.pending().take(call.State, call.Tool, call.Argvs, call.Cwd, call.Env, call.Args)
+		entry, err := g.pending().take(call.State, call.Tool, call.Argvs, call.Cwd, call.Env, call.Args)
 		if err != nil {
 			return gateOutcome{}, refuse(reasonStale, call, fmt.Errorf("%s refused: %w", call.Tool, err))
 		}
+
+		outcome, err := g.resolveRound(call, entry)
+		if err != nil {
+			return gateOutcome{}, err
+		}
+
+		return g.storeAgain(call, outcome)
 	}
 
 	d := g.decide(g.livePolicy(), call)
@@ -222,20 +246,45 @@ func (g *gate) checkCall(call approvalCall) (gateOutcome, error) {
 	case decisionRefuse, decisionFailClosed:
 		return gateOutcome{}, d.Err
 	case decisionRun:
-		if entry == nil {
-			return d.Outcome, nil
-		}
-	case decisionPrompt:
-		if entry == nil {
-			return g.request(call, d.Needs, d.Asks, d.Verdicts, d.Plans)
-		}
+		return d.Outcome, nil
+	}
+
+	round := g.buildRound(call, d.Needs, d.Asks, d.Verdicts, d.Plans)
+	if offer != nil && offer(round) {
+		return gateOutcome{Offered: true}, nil
+	}
+
+	return g.stash(call, round)
+}
+
+// storeAgain turns a second round into the pending result a synchronous client answers.
+func (g *gate) storeAgain(call approvalCall, outcome gateOutcome) (gateOutcome, error) {
+	if outcome.Again == nil {
+		return outcome, nil
+	}
+
+	return g.stash(call, *outcome.Again)
+}
+
+// resolveRound judges a call against the answers it carries, with the live rules. The checks are the
+// same whether the answers arrive in a retry or in a task: the rules are evaluated again, and a round
+// that no longer describes the call refuses as stale. The entry is the round the user was shown. The
+// caller has already taken it out of whatever stored it.
+//
+// When the answers ask for another round, the outcome carries it in Again, unstored.
+func (g *gate) resolveRound(call approvalCall, entry *pendingEntry) (gateOutcome, error) {
+	d := g.decide(g.livePolicy(), call)
+
+	switch d.Kind {
+	case decisionRefuse, decisionFailClosed:
+		return gateOutcome{}, d.Err
 	}
 
 	outcome, err := g.answer(call, entry, d.Needs, d.Asks, d.Verdicts, d.Plans)
 	if err != nil {
 		return gateOutcome{}, err
 	}
-	if outcome.Pending != nil {
+	if outcome.Again != nil {
 		return outcome, nil
 	}
 

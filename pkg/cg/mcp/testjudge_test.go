@@ -305,7 +305,7 @@ func TestGateIgnoresTests(t *testing.T) {
 
 			for _, argv := range [][]string{{"echo", "hi"}, {"git", "push"}, {"ls"}} {
 				resolved, _ := model.ResolveCommand(argv, "")
-				_, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}})
+				_, err := g.checkOffering(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}}, nil)
 
 				refused := err != nil
 				want := argv[0] != "echo"

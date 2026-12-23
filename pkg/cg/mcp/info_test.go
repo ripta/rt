@@ -130,6 +130,39 @@ func TestServerSendsInstructionsOnInitialize(t *testing.T) {
 	}
 }
 
+// The two statements here are the only warning a model gets that an approval call can return before
+// its command has run, and that a timed-out task result is resumed with cg_wait. The test would catch
+// a rewrite that drops either one, or that restores an unqualified "do not poll with cg_wait", which
+// contradicts the second. It does not check how a client acts on them.
+func TestServerInstructionsDescribeApprovalTasks(t *testing.T) {
+	text := strings.Join(strings.Fields(serverInstructions("")), " ")
+
+	tests := []struct {
+		Name   string
+		Phrase string
+	}{
+		{Name: "approval may return as a task", Phrase: "A call that needs approval may return as a task before the user answers."},
+		{Name: "the command has not run", Phrase: "Its command has not run yet."},
+		{Name: "no second call while the task waits", Phrase: "Do not call the tool again for that command while the task waits, since that stacks a second approval."},
+		{Name: "a result after the run", Phrase: "The task completes with the command's result once it has run."},
+		{Name: "a refusal runs nothing", Phrase: "It completes with a refusal, and nothing ran, when the user declines or the approval expires."},
+		{Name: "a timed-out wait resumes with cg_wait", Phrase: "When a task result reports a timed-out wait, the run goes on. Resume it with cg_wait on the run id in that result."},
+		{Name: "polling is limited to a backgrounded call", Phrase: "Do not poll a backgrounded call with cg_wait."},
+	}
+
+	for _, test := range tests {
+		t.Run(test.Name, func(t *testing.T) {
+			if !strings.Contains(text, test.Phrase) {
+				t.Errorf("server instructions lack %q", test.Phrase)
+			}
+		})
+	}
+
+	if strings.Contains(text, "Do not poll with cg_wait.") {
+		t.Errorf("server instructions still say \"Do not poll with cg_wait.\", which contradicts resuming a task's timed-out run")
+	}
+}
+
 func TestAllowedEnvReportsOnlySetAllowlistedVars(t *testing.T) {
 	t.Setenv("USER", "tester")
 	t.Setenv("SECRET_TOKEN", "do-not-leak")

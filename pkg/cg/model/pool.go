@@ -72,6 +72,9 @@ type PoolManifest struct {
 	StartedAt   time.Time       `json:"started_at"`
 	FinishedAt  *time.Time      `json:"finished_at,omitempty"`
 	Runs        []PoolRunRecord `json:"runs"`
+
+	// TaskInfo is what a pool started inside an MCP task records. Member runs carry none of it.
+	TaskInfo
 }
 
 // PoolRunRecord is one scheduled run within a pool. Command indexes the

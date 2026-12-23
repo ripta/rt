@@ -531,7 +531,7 @@ func TestApprovalRound(t *testing.T) {
 
 			links := newLinkedPrograms(t)
 			call := testCall(links.argvs(test.Argvs)...)
-			first, err := g.check(call)
+			first, err := g.checkOffering(call, nil)
 			if err != nil {
 				t.Fatalf("first call: %v", err)
 			}
@@ -566,7 +566,7 @@ func TestApprovalRound(t *testing.T) {
 				writeProject(t, root, test.EditSecond)
 			}
 
-			second, err := g.check(retryCall(call, first.Pending, test.Answers))
+			second, err := g.checkOffering(retryCall(call, first.Pending, test.Answers), nil)
 			if test.WantErr != "" {
 				wantErr := links.text(test.WantErr)
 				if err == nil || !strings.Contains(err.Error(), wantErr) {
@@ -621,19 +621,20 @@ func TestApprovalRoundRememberedRuleGoesLive(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 	call := testCall(echoHi)
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
 
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
-	}))
+	}), nil)
+
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
 
-	again, err := g.check(testCall(echoHi))
+	again, err := g.checkOffering(testCall(echoHi), nil)
 	if err != nil {
 		t.Fatalf("second command: %v", err)
 	}
@@ -648,17 +649,17 @@ func TestApprovalRoundNonceIsSingleUse(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 	call := testCall(echoHi)
 
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
 
 	retry := retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{})})
-	if _, err := g.check(retry); err != nil {
+	if _, err := g.checkOffering(retry, nil); err != nil {
 		t.Fatalf("first retry: %v", err)
 	}
 
-	_, err = g.check(retry)
+	_, err = g.checkOffering(retry, nil)
 	if !errors.Is(err, ErrPendingApproval) {
 		t.Fatalf("replayed retry error = %v, want ErrPendingApproval", err)
 	}
@@ -677,20 +678,20 @@ func TestApprovalRoundRefusals(t *testing.T) {
 		call := testCall(echoHi)
 		call.State = "never-issued"
 
-		if _, err := g.check(call); !errors.Is(err, ErrPendingApproval) {
+		if _, err := g.checkOffering(call, nil); !errors.Is(err, ErrPendingApproval) {
 			t.Fatalf("err = %v, want ErrPendingApproval", err)
 		}
 	})
 
 	t.Run("a different command", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\n", false)
-		first, err := g.check(testCall(echoHi))
+		first, err := g.checkOffering(testCall(echoHi), nil)
 		if err != nil || first.Pending == nil {
 			t.Fatalf("first call = %+v, %v; want input requests", first, err)
 		}
 
 		retry := retryCall(testCall([]string{"echo", "other"}), first.Pending, approval)
-		if _, err := g.check(retry); !errors.Is(err, ErrPendingApproval) {
+		if _, err := g.checkOffering(retry, nil); !errors.Is(err, ErrPendingApproval) {
 			t.Fatalf("err = %v, want ErrPendingApproval", err)
 		}
 	})
@@ -698,14 +699,14 @@ func TestApprovalRoundRefusals(t *testing.T) {
 	t.Run("a command that now resolves elsewhere", func(t *testing.T) {
 		g := newTestGate(t, "version: 1\n", false)
 		call := testCall(echoHi)
-		first, err := g.check(call)
+		first, err := g.checkOffering(call, nil)
 		if err != nil || first.Pending == nil {
 			t.Fatalf("first call = %+v, %v; want input requests", first, err)
 		}
 
 		moved := retryCall(call, first.Pending, approval)
 		moved.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
-		if _, err := g.check(moved); !errors.Is(err, ErrPendingApproval) {
+		if _, err := g.checkOffering(moved, nil); !errors.Is(err, ErrPendingApproval) {
 			t.Fatalf("err = %v, want ErrPendingApproval", err)
 		}
 	})
@@ -715,7 +716,7 @@ func TestApprovalRoundRefusals(t *testing.T) {
 		call := testCall(echoHi)
 		call.CanPrompt = false
 
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		if err == nil || !strings.Contains(err.Error(), "client cannot prompt") {
 			t.Fatalf("err = %v, want the fail-closed refusal", err)
 		}
@@ -735,12 +736,12 @@ func TestApprovalRoundRuleChanges(t *testing.T) {
 		deciding.pendingOnce.Do(func() { deciding.pendingApps = asking.pending() })
 
 		call := testCall(echoHi)
-		first, err := asking.check(call)
+		first, err := asking.checkOffering(call, nil)
 		if err != nil || first.Pending == nil {
 			t.Fatalf("first call = %+v, %v; want input requests", first, err)
 		}
 
-		_, err = deciding.check(retryCall(call, first.Pending, answers))
+		_, err = deciding.checkOffering(retryCall(call, first.Pending, answers), nil)
 		if err == nil || !strings.Contains(err.Error(), "matches a deny rule: no echoes") {
 			t.Fatalf("err = %v, want the deny refusal", err)
 		}
@@ -752,7 +753,7 @@ func TestApprovalRoundRuleChanges(t *testing.T) {
 		deciding.pendingOnce.Do(func() { deciding.pendingApps = asking.pending() })
 
 		call := testCall(echoHi, []string{"printf", "x"})
-		first, err := asking.check(call)
+		first, err := asking.checkOffering(call, nil)
 		if err != nil || first.Pending == nil {
 			t.Fatalf("first call = %+v, %v; want input requests", first, err)
 		}
@@ -760,9 +761,10 @@ func TestApprovalRoundRuleChanges(t *testing.T) {
 			t.Fatalf("forms = %d, want 1 for the one unapproved command", got)
 		}
 
-		_, err = deciding.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
+		_, err = deciding.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
 			"approval-2": accept(map[string]any{}),
-		}))
+		}), nil)
+
 		if !errors.Is(err, ErrPendingApproval) {
 			t.Fatalf("err = %v, want ErrPendingApproval", err)
 		}
@@ -781,7 +783,7 @@ func TestApprovalRoundFormOrder(t *testing.T) {
 		argvs[i] = []string{"go", string(rune('a' + i))}
 	}
 
-	first, err := g.check(testCall(argvs...))
+	first, err := g.checkOffering(testCall(argvs...), nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -976,7 +978,7 @@ func TestApprovalRoundGroupsCommandsByRule(t *testing.T) {
 
 			links := newLinkedPrograms(t)
 			g := newTestGate(t, "version: 1\n", false)
-			first, err := g.check(testCall(links.argvs(test.Argvs)...))
+			first, err := g.checkOffering(testCall(links.argvs(test.Argvs)...), nil)
 			if err != nil || first.Pending == nil {
 				t.Fatalf("first call = %+v, %v; want input requests", first, err)
 			}
@@ -1018,7 +1020,7 @@ func TestApprovalRoundRememberOnChunksWritesOneRule(t *testing.T) {
 
 	links := newLinkedPrograms(t)
 	call := testCall(links.argvs(repeatedEchoes(maxFormCommands + 1))...)
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1027,7 +1029,7 @@ func TestApprovalRoundRememberOnChunksWritesOneRule(t *testing.T) {
 	}
 
 	remembered := accept(map[string]any{"remember": rememberProject, "rule": "[echo, a]"})
-	_, err = g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": remembered, "approval-2": remembered}))
+	_, err = g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": remembered, "approval-2": remembered}), nil)
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -1044,7 +1046,7 @@ func TestApprovalRoundFormsRecordedPerCommand(t *testing.T) {
 	g := newTestGate(t, "version: 1\n", false)
 	links := newLinkedPrograms(t)
 	call := testCall(links.argvs([][]string{{"echo", "a"}, {"printf", "x"}, {"echo", "a"}})...)
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1067,7 +1069,7 @@ func TestDivergenceFormDefaultsToSkip(t *testing.T) {
 	g := newTestGateAt(t, root, baseRules, false)
 	writeProject(t, root, editRules)
 
-	first, err := g.check(testCall(echoHi))
+	first, err := g.checkOffering(testCall(echoHi), nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1100,7 +1102,7 @@ func TestApprovalRoundUnreadableFirstReadSkipsRemember(t *testing.T) {
 	}
 
 	call := testCall(echoHi)
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1110,9 +1112,10 @@ func TestApprovalRoundUnreadableFirstReadSkipsRemember(t *testing.T) {
 	}
 	writeProject(t, root, editRules)
 
-	second, err := g.check(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, first.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo]"}),
-	}))
+	}), nil)
+
 	if err != nil {
 		t.Fatalf("retry: %v", err)
 	}
@@ -1131,7 +1134,7 @@ func TestApprovalRoundStaleRefusalReadsReasonFirst(t *testing.T) {
 
 	g := newTestGate(t, "version: 1\n", false)
 	call := testCall(echoHi)
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1139,7 +1142,7 @@ func TestApprovalRoundStaleRefusalReadsReasonFirst(t *testing.T) {
 	moved := retryCall(call, first.Pending, mcpsdk.InputResponseMap{"approval-1": accept(map[string]any{})})
 	moved.Resolutions = []*model.Resolution{{Argv: echoHi, Resolved: "/elsewhere/echo", Canonical: "/elsewhere/echo"}}
 
-	_, err = g.check(moved)
+	_, err = g.checkOffering(moved, nil)
 	want := "cg_run refused: the command now resolves to a different executable than the one that was shown; call the tool again to be prompted afresh\n" +
 		`cg-refusal: {"version":1,"reason":"stale","argv":["echo","hi"],"argvs":[["echo","hi"]]}`
 	if err == nil || err.Error() != want {
@@ -1157,7 +1160,7 @@ func TestApprovalRoundStaleResolutionRefusesWholeAndPersistsNothing(t *testing.T
 	g := newTestGateAt(t, root, "version: 1\n", false)
 
 	call := testCall(echoHi, []string{"printf", "x"}, []string{"printf", "y"})
-	first, err := g.check(call)
+	first, err := g.checkOffering(call, nil)
 	if err != nil || first.Pending == nil {
 		t.Fatalf("first call = %+v, %v; want input requests", first, err)
 	}
@@ -1169,7 +1172,7 @@ func TestApprovalRoundStaleResolutionRefusesWholeAndPersistsNothing(t *testing.T
 	moved.Resolutions = slices.Clone(call.Resolutions)
 	moved.Resolutions[2] = &model.Resolution{Argv: call.Argvs[2], Resolved: "/elsewhere/printf", Canonical: "/elsewhere/printf"}
 
-	_, err = g.check(moved)
+	_, err = g.checkOffering(moved, nil)
 	if err == nil || !strings.Contains(err.Error(), "now resolves to a different executable") {
 		t.Fatalf("err = %v, want a stale resolution refusal", err)
 	}

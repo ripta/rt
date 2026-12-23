@@ -61,9 +61,10 @@ func TestSessionRememberRunsAndHoldsTheRule(t *testing.T) {
 		t.Fatalf("the form does not offer the session choice:\n%s", form)
 	}
 
-	out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession}),
-	}))
+	}), nil)
+
 	if err != nil || out.Pending != nil || out.Warning != "" {
 		t.Fatalf("retry = %+v, %v; want a clean run", out, err)
 	}
@@ -154,9 +155,10 @@ func TestSessionAnswerOnAFormThatDidNotOfferItAddsNoRule(t *testing.T) {
 
 	m.set("A")
 
-	out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession}),
-	}))
+	}), nil)
+
 	if err != nil || out.Pending != nil {
 		t.Fatalf("retry = %+v, %v; want the approved command to run", out, err)
 	}
@@ -236,7 +238,7 @@ func TestUnrecognizedRememberAnswerSavesNothing(t *testing.T) {
 			call := testCall(echoHi)
 			pending := firstRound(t, g, call)
 
-			out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(test.Content)}))
+			out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{"approval-1": accept(test.Content)}), nil)
 			if err != nil || out.Pending != nil {
 				t.Fatalf("retry = %+v, %v; want the approved command to run", out, err)
 			}
@@ -359,9 +361,10 @@ func TestSessionCredentialAsksAgainOnAMultiRoundClient(t *testing.T) {
 	call := multiRound(testCall(argv))
 	pending := firstRound(t, g, call)
 
-	second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession}),
-	}))
+	}), nil)
+
 	if err != nil || second.Pending == nil {
 		t.Fatalf("retry = %+v, %v; want a second round", second, err)
 	}
@@ -383,9 +386,10 @@ func TestSessionCredentialAsksAgainOnAMultiRoundClient(t *testing.T) {
 		t.Errorf("session rules = %v, want none before round 2 resolves", rules)
 	}
 
-	final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+	final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberNo}),
-	}))
+	}), nil)
+
 	if err != nil || final.Pending != nil {
 		t.Fatalf("round 2 = %+v, %v; want a run", final, err)
 	}
@@ -398,9 +402,10 @@ func TestSessionCredentialWarnsOnAnOldClient(t *testing.T) {
 	call := testCall([]string{"echo", "hi", secretToken})
 	pending := firstRound(t, g, call)
 
-	out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession}),
-	}))
+	}), nil)
+
 	if err != nil || out.Pending != nil {
 		t.Fatalf("retry = %+v, %v; want a run", out, err)
 	}
@@ -452,7 +457,7 @@ func TestDivergenceAnswerNeverAffectsASessionRemember(t *testing.T) {
 				answers[divergenceID] = test.Answer
 			}
 
-			out, err := g.check(retryCall(call, pending, answers))
+			out, err := g.checkOffering(retryCall(call, pending, answers), nil)
 			if err != nil || out.Pending != nil || out.Warning != "" {
 				t.Fatalf("retry = %+v, %v; want a clean run", out, err)
 			}
@@ -500,10 +505,11 @@ func TestCarriedRoundKeepsEachRulesScope(t *testing.T) {
 			call := multiRound(testCall(echoHi, []string{"printf", "x"}))
 			pending := firstRound(t, g, call)
 
-			second, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+			second, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 				"approval-1": accept(map[string]any{"remember": test.First, "rule": "[echo]"}),
 				"approval-2": accept(map[string]any{"remember": test.Second, "rule": "[printf, y]"}),
-			}))
+			}), nil)
+
 			if err != nil || second.Pending == nil {
 				t.Fatalf("round 1 = %+v, %v; want a second round", second, err)
 			}
@@ -521,9 +527,10 @@ func TestCarriedRoundKeepsEachRulesScope(t *testing.T) {
 			}
 
 			// The form is answered again with the choice it carried.
-			final, err := g.check(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
+			final, err := g.checkOffering(retryCall(call, second.Pending, mcpsdk.InputResponseMap{
 				"approval-2": accept(map[string]any{"remember": test.Second, "rule": "[printf, x]"}),
-			}))
+			}), nil)
+
 			if err != nil || final.Pending != nil || final.Warning != "" {
 				t.Fatalf("round 2 = %+v, %v; want a clean run", final, err)
 			}
@@ -578,10 +585,11 @@ func TestDivergenceSkipAsksAgainOnlyAboutSessionEdits(t *testing.T) {
 			call := multiRound(testCall(echoHi))
 			pending := firstRound(t, g, call)
 
-			out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+			out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 				"approval-1": accept(map[string]any{"remember": test.Scope, "rule": "[echo, bye]"}),
 				divergenceID: skip,
-			}))
+			}), nil)
+
 			if err != nil {
 				t.Fatalf("retry: %v", err)
 			}
@@ -594,9 +602,10 @@ func TestDivergenceSkipAsksAgainOnlyAboutSessionEdits(t *testing.T) {
 			if test.WantAsked {
 				// The skip carries into the round with no divergence form, so a session edit that
 				// switches to project is skipped, not written over the user's edit.
-				final, err := g.check(retryCall(call, out.Pending, mcpsdk.InputResponseMap{
+				final, err := g.checkOffering(retryCall(call, out.Pending, mcpsdk.InputResponseMap{
 					"approval-1": accept(map[string]any{"remember": rememberProject, "rule": "[echo, hi]"}),
-				}))
+				}), nil)
+
 				if err != nil || final.Pending != nil {
 					t.Fatalf("round 2 = %+v, %v; want a run", final, err)
 				}
@@ -623,9 +632,10 @@ func TestSessionFormAskedAgainEndsWhenTheSessionEnds(t *testing.T) {
 
 	m.set("B")
 
-	out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession, "rule": "[echo, bye]"}),
-	}))
+	}), nil)
+
 	if err != nil || out.Pending != nil {
 		t.Fatalf("retry = %+v, %v; want a run with no second round", out, err)
 	}
@@ -672,9 +682,10 @@ func TestSessionRememberReadsTheMarkerOnceAtAccept(t *testing.T) {
 
 		m.set("B")
 
-		out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": accept(map[string]any{"remember": rememberForSession, "rule": "[echo, hi]"}),
-		}))
+		}), nil)
+
 		if err != nil || out.Pending != nil {
 			t.Fatalf("retry = %+v, %v; want the approved command to run once", out, err)
 		}
@@ -703,9 +714,10 @@ func TestRememberedPathSpellingsMatchTheNextCallUnderSessionScope(t *testing.T) 
 			t.Skip("echo has no canonical path here")
 		}
 
-		out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": accept(map[string]any{"remember": rememberForSession, "rule": "[" + path + ", hi]"}),
-		}))
+		}), nil)
+
 		if err != nil || out.Pending != nil || out.Warning != "" {
 			t.Fatalf("retry = %+v, %v; want a clean run", out, err)
 		}
@@ -724,9 +736,10 @@ func TestRememberedPathSpellingsMatchTheNextCallUnderSessionScope(t *testing.T) 
 		call := testCall([]string{program, "hi"})
 		pending := firstRound(t, g, call)
 
-		out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+		out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 			"approval-1": accept(map[string]any{"remember": rememberForSession, "rule": "[~/bin/echo, hi]"}),
-		}))
+		}), nil)
+
 		if err != nil || out.Pending != nil || out.Warning != "" {
 			t.Fatalf("retry = %+v, %v; want a clean run", out, err)
 		}
@@ -762,9 +775,10 @@ func TestSessionRememberOfARelativeRuleMatchesTheNextCall(t *testing.T) {
 	call := testCall([]string{program, "hi"})
 	pending := firstRound(t, g, call)
 
-	out, err := g.check(retryCall(call, pending, mcpsdk.InputResponseMap{
+	out, err := g.checkOffering(retryCall(call, pending, mcpsdk.InputResponseMap{
 		"approval-1": accept(map[string]any{"remember": rememberForSession, "rule": "[bin/echo, hi]"}),
-	}))
+	}), nil)
+
 	if err != nil || out.Pending != nil || out.Warning != "" {
 		t.Fatalf("retry = %+v, %v; want a clean run", out, err)
 	}
@@ -815,7 +829,7 @@ func TestTieRefusalNamesBothRulesWithTheirLayers(t *testing.T) {
 		call.CanPrompt = false
 		call.Env = map[string]string{"PYTHONPATH": "/x"}
 
-		_, err := g.check(call)
+		_, err := g.checkOffering(call, nil)
 		if err == nil || !strings.Contains(err.Error(), "PYTHONPATH") {
 			t.Fatalf("err = %v, want an env refusal", err)
 		}

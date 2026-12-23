@@ -47,6 +47,10 @@ const (
 	// reasonTie is a command that equally specific allow rules disagree on.
 	reasonTie refusalReason = "tie"
 
+	// reasonUnanswered is an approval nobody answered by its deadline. It is not a decline, and it
+	// never asks the caller to try again: a person who is away would get the same prompt stacked.
+	reasonUnanswered refusalReason = "unanswered"
+
 	// reasonInternal is a failure of cg itself. A refusal with no other code gets this one.
 	reasonInternal refusalReason = "internal"
 )

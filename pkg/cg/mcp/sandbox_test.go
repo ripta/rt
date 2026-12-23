@@ -138,9 +138,9 @@ func TestSandboxedRunAppliesProfileAndRecordsTypedCommand(t *testing.T) {
 	g := f.load(sandboxRules(f, script, "  - prefix: ["+script+", "+f.Scripts+"]\n"), false)
 
 	command := []string{script, f.Root}
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: command})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: command})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.ExitCode == nil || *out.ExitCode != 0 || out.StdoutExcerpt != "proxy=none noproxy=none\ndenied\n" {
 		t.Fatalf("output = %+v, want the profile's write denial and no proxy variables", out)
@@ -154,9 +154,9 @@ func TestSandboxedRunAppliesProfileAndRecordsTypedCommand(t *testing.T) {
 		t.Errorf("record = command %q sandbox %q, want the typed command and the sandbox name", meta.Command, meta.Sandbox)
 	}
 
-	_, out, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{script, f.Scripts}})
+	_, out, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{script, f.Scripts}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.HasSuffix(out.StdoutExcerpt, "wrote\n") {
 		t.Errorf("output = %q, want a rule with no sandbox to run unrestricted", out.StdoutExcerpt)
@@ -173,28 +173,28 @@ func TestSandboxedRunProxyEnvironment(t *testing.T) {
 	rules := sandboxRules(f, script, "  - prefix: ["+script+", "+f.Scripts+"]\n    sandbox: proxied\n")
 	g := f.load(rules, false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{script, f.Scripts}})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{script, f.Scripts}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if want := "proxy=http://localhost:3128 noproxy=localhost,127.0.0.1,::1\nwrote\n"; out.StdoutExcerpt != want {
 		t.Errorf("output = %q, want %q", out.StdoutExcerpt, want)
 	}
 
-	_, out, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{
+	_, out, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{
 		Command: []string{script, f.Scripts},
 		Env:     map[string]string{"HTTPS_PROXY": "http://caller:1"},
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.HasPrefix(out.StdoutExcerpt, "proxy=http://caller:1 ") {
 		t.Errorf("output = %+v, want the caller's env to override the sandbox's", out)
 	}
 
-	_, out, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{script, f.Root}})
+	_, out, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{script, f.Root}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.HasPrefix(out.StdoutExcerpt, "proxy=none ") {
 		t.Errorf("output = %+v, want a sandbox with no proxy key to set none", out)
@@ -213,9 +213,9 @@ func TestSandboxedRunManyGivesEachMemberItsOwnSandboxAndProxy(t *testing.T) {
 
 	commands := [][]string{{script, f.Root}, {script, f.Scripts}, {script, f.Home}}
 
-	_, out, err := handleRunMany(context.Background(), nil, g, nil, runOrigin{}, runManyInput{Commands: commands, Repeat: 2})
+	_, out, err := runManyWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runManyInput{Commands: commands, Repeat: 2})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if len(out.Runs) != 6 {
 		t.Fatalf("runs = %d, want 6", len(out.Runs))
@@ -268,17 +268,17 @@ func TestSandboxedRunKeepsTheInvokedPath(t *testing.T) {
 		"  - prefix: [" + cargo + "]\n    sandbox: go\n  - prefix: [" + python + "]\n    sandbox: go\n"
 	g := f.load(rules, false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{cargo}})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{cargo}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.StdoutExcerpt != "cargo-dispatch\n" {
 		t.Errorf("shim output = %q, want the shim to dispatch to cargo", out.StdoutExcerpt)
 	}
 
-	_, out, err = handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{python}})
+	_, out, err = runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{python}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if out.StdoutExcerpt != python+"\n" {
 		t.Errorf("interpreter output = %q, want the venv path %q", out.StdoutExcerpt, python)
@@ -299,9 +299,9 @@ func TestSandboxedRunWrappedCommandRunsUnderInnerSandbox(t *testing.T) {
 	rules := sandboxRules(f, script, "  - wrapper: [nice, -n, '19']\n")
 	g := f.load(rules, false)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{"nice", "-n", "19", script, f.Root}})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{"nice", "-n", "19", script, f.Root}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.HasSuffix(out.StdoutExcerpt, "denied\n") {
 		t.Errorf("output = %q, want the inner command sandboxed by its own rule", out.StdoutExcerpt)
@@ -321,9 +321,9 @@ func TestSandboxedRunBrokenImportRefusesWithCompileError(t *testing.T) {
 
 	f.write(imported, "(this-is-not-a-form", 0o644)
 
-	_, out, err := handleRun(context.Background(), nil, g, nil, runOrigin{}, runInput{Command: []string{script, f.Root}})
+	_, out, err := runWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runInput{Command: []string{script, f.Root}})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !strings.Contains(out.StartError, "no longer compiles") || out.ExitCode != nil {
 		t.Errorf("output = %+v, want a start error naming the compile failure, not the command's exit status", out)
@@ -384,7 +384,7 @@ func TestGateRefusesSandboxThatCannotBeApplied(t *testing.T) {
 				resolved, _ := model.ResolveCommand(command, "")
 				call := approvalCall{Tool: "cg_run", Argvs: [][]string{command}, Resolutions: []*model.Resolution{resolved}}
 
-				if _, err := g.check(call); err == nil || !strings.Contains(err.Error(), test.WantErr) {
+				if _, err := g.checkOffering(call, nil); err == nil || !strings.Contains(err.Error(), test.WantErr) {
 					t.Errorf("blindly=%v: check error = %v, want it to contain %q", blindly, err, test.WantErr)
 				}
 			}
@@ -404,7 +404,7 @@ func TestGateSandboxFollowsTheDecidingRule(t *testing.T) {
 		t.Helper()
 
 		resolved, _ := model.ResolveCommand(argv, "")
-		out, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}})
+		out, err := g.checkOffering(approvalCall{Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved}}, nil)
 		if err != nil {
 			t.Fatalf("check %v: %v", argv, err)
 		}
@@ -476,7 +476,7 @@ func TestGateSandboxUnderAllowAllAndBlindlyAllow(t *testing.T) {
 			}
 		}
 
-		out, err := g.check(call("nice", "-n", "19", "echo", "hi"))
+		out, err := g.checkOffering(call("nice", "-n", "19", "echo", "hi"), nil)
 		if err != nil {
 			t.Fatalf("%s: check: %v", name, err)
 		}
@@ -487,7 +487,7 @@ func TestGateSandboxUnderAllowAllAndBlindlyAllow(t *testing.T) {
 			t.Errorf("%s: inner pin = %q, want the literal resolved path %q", name, got, echo.Resolved)
 		}
 
-		out, err = g.check(call("sh", "-c", "echo hi"))
+		out, err = g.checkOffering(call("sh", "-c", "echo hi"), nil)
 		if err != nil {
 			t.Fatalf("%s: check: %v", name, err)
 		}
@@ -512,7 +512,7 @@ func TestGateTiedSandboxesRefuseAndNameEveryRule(t *testing.T) {
 		g := f.load(rules, blindly)
 		resolved, _ := model.ResolveCommand([]string{"echo", "x"}, "")
 
-		_, err := g.check(approvalCall{Tool: "cg_run", Argvs: [][]string{{"echo", "x"}}, Resolutions: []*model.Resolution{resolved}})
+		_, err := g.checkOffering(approvalCall{Tool: "cg_run", Argvs: [][]string{{"echo", "x"}}, Resolutions: []*model.Resolution{resolved}}, nil)
 		if err == nil || !strings.Contains(err.Error(), "disagree") || strings.Count(err.Error(), "prefix [echo]") != 3 {
 			t.Errorf("blindly=%v: error = %v, want a tie refusal that names all three tied rules", blindly, err)
 		}
@@ -531,7 +531,7 @@ func TestGateDangerousEnvNeverMovesToBroaderRulesSandbox(t *testing.T) {
 	resolved, _ := model.ResolveCommand([]string{"echo", "hi"}, "")
 	call := approvalCall{Tool: "cg_run", Argvs: [][]string{{"echo", "hi"}}, Resolutions: []*model.Resolution{resolved}, Env: map[string]string{"PYTHONPATH": "/x"}}
 
-	if _, err := g.check(call); err == nil || !strings.Contains(err.Error(), "PYTHONPATH") {
+	if _, err := g.checkOffering(call, nil); err == nil || !strings.Contains(err.Error(), "PYTHONPATH") {
 		t.Errorf("check error = %v, want the deciding rule to refuse the env override", err)
 	}
 }
@@ -549,9 +549,9 @@ func TestSandboxedRunManyBrokenImportRefusesEveryMember(t *testing.T) {
 
 	f.write(imported, "(this-is-not-a-form", 0o644)
 
-	_, out, err := handleRunMany(context.Background(), nil, g, nil, runOrigin{}, runManyInput{Commands: [][]string{{script, f.Root}}, Repeat: 3})
+	_, out, err := runManyWithTasks(context.Background(), nil, g, nil, runOrigin{}, nil, runManyInput{Commands: [][]string{{script, f.Root}}, Repeat: 3})
 	if err != nil {
-		t.Fatalf("handleRunMany: %v", err)
+		t.Fatalf("runManyWithTasks: %v", err)
 	}
 	if len(out.Runs) != 3 {
 		t.Fatalf("runs = %d, want 3", len(out.Runs))

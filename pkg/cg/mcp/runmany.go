@@ -15,6 +15,9 @@ import (
 )
 
 const (
+	// toolRunMany is the tool name a pool call records on its task.
+	toolRunMany = "cg_run_many"
+
 	// maxPoolRuns caps the pool's total run count (commands × repeat), the real
 	// resource knob: run directories, child work, and listing scan cost.
 	maxPoolRuns = 500
@@ -99,55 +102,43 @@ type poolRunResult struct {
 	ExcerptOmitted bool   `json:"excerpt_omitted,omitempty"`
 }
 
-func registerRunMany(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrigin) {
+func registerRunMany(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrigin, tasks *taskApprovals) {
 	addTool(s, &mcpsdk.Tool{
-		Name:        "cg_run_many",
-		Description: "Run a flat pool of commands: each command runs repeat times, at most parallelism at once, with on_error deciding what a failure does to the rest. Returns the pool ID and a summary with per-run IDs; failed runs carry tail excerpts. Every run is an ordinary capture run for cg_meta/cg_stdout/cg_grep drill-down, and cg_wait on the pool ID aggregates. Not a workflow engine: no dependencies between runs, no conditionals, no per-run fallback. Set wait_timeout_auto to size the wait from earlier pools. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history.",
+		Name: "cg_run_many",
+		Description: "Run a flat pool of commands: each command runs repeat times, at most parallelism at once, with on_error deciding what a failure does to the rest. " +
+			"Use this instead of a shell loop, ;, or && when you run several slow or noisy commands, or repeat one. For &&, set on_error to \"stop\" and keep parallelism at 1. " +
+			"Returns the pool ID and a summary with per-run IDs; failed runs carry tail excerpts. Every run is an ordinary capture run for cg_meta/cg_stdout/cg_grep drill-down, and cg_wait on the pool ID aggregates. Not a workflow engine: no dependencies between runs, no conditionals, no per-run fallback. Set wait_timeout_auto to size the wait from earlier pools. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history.",
 		InputSchema: requiredInputSchema[runManyInput](),
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in runManyInput) (*mcpsdk.CallToolResult, runManyOutput, error) {
-		return handleRunMany(ctx, reg, g, req, origin, in)
+		return runManyWithTasks(ctx, reg, g, req, origin, tasks, in)
 	})
 }
 
-// handleRunMany gates and runs a pool. Every distinct command passes the gate before the first
+// runManyWithTasks gates and runs a pool. Every distinct command passes the gate before the first
 // spawn, and the unapproved ones share one input-required round. req is nil for callers that skip
-// the protocol, which cannot prompt.
-func handleRunMany(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.CallToolRequest, origin runOrigin, in runManyInput) (*mcpsdk.CallToolResult, runManyOutput, error) {
+// the protocol, which cannot prompt. A server that can answer a pool that needs approval with a
+// task passes tasks. The conditions are the ones runWithTasks documents, and so is the rule that no
+// lock is held when the task is offered.
+func runManyWithTasks(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.CallToolRequest, origin runOrigin, tasks *taskApprovals, in runManyInput) (*mcpsdk.CallToolResult, runManyOutput, error) {
 	repeat, parallelism, err := validateRunMany(in)
 	if err != nil {
 		return nil, runManyOutput{}, err
 	}
 
-	excerpt := defaultExcerptBytes
-	if in.ExcerptBytes != nil {
-		excerpt = *in.ExcerptBytes
-		if excerpt < 0 {
-			excerpt = 0
-		}
-		if excerpt > maxExcerptBytes {
-			excerpt = maxExcerptBytes
-		}
-	}
-
-	wait := true
-	if in.Wait != nil {
-		wait = *in.Wait
-	}
-
 	// Every distinct argv passes the gate before the first spawn; a denial
 	// fails the whole call with nothing started. Identical argvs are checked
 	// once, so repeat does not multiply prompts.
-	resolutions := make(map[string]*model.Resolution, len(in.Commands))
+	seen := make(map[string]struct{}, len(in.Commands))
 	var distinct [][]string
 	var resolved []*model.Resolution
 	for _, argv := range in.Commands {
 		key := model.ArgvKey(argv)
-		if _, ok := resolutions[key]; ok {
+		if _, ok := seen[key]; ok {
 			continue
 		}
 
 		r, _ := model.ResolveCommand(argv, in.Cwd)
-		resolutions[key] = r
+		seen[key] = struct{}{}
 		distinct = append(distinct, argv)
 		resolved = append(resolved, r)
 	}
@@ -157,25 +148,69 @@ func handleRunMany(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.C
 		return nil, runManyOutput{}, err
 	}
 
-	outcome, err := g.check(call)
+	outcome, err := g.checkOffering(call, tasks.roundOffer(ctx, g, call, runManyStart(reg, origin, in, repeat, parallelism)))
 	if err != nil {
 		return nil, runManyOutput{}, err
+	}
+	if outcome.Offered {
+		return nil, runManyOutput{}, nil
 	}
 	if outcome.Pending != nil {
 		return outcome.Pending, runManyOutput{}, nil
 	}
-	warning := outcome.Warning
 
-	pinned := make(map[string]map[int]string, len(distinct))
-	sandboxes := make(map[string]*approve.Sandbox, len(distinct))
-	skips := make(map[string]string, len(distinct))
-	for i, argv := range distinct {
+	out, err := runManyApproved(ctx, reg, newPoolReporterFor(req), origin, in, repeat, parallelism, call, outcome, nil)
+
+	return nil, out, err
+}
+
+// runManyStart is the start function of an approved cg_run_many inside a task. It returns what the
+// synchronous call would have returned, as a tool result.
+func runManyStart(reg *runRegistry, origin runOrigin, in runManyInput, repeat, parallelism int) approvalStart {
+	return func(call approvalCall, outcome gateOutcome, stamp taskStamp) approvalStarted {
+		out, err := runManyApproved(context.Background(), reg, nil, origin, in, repeat, parallelism, call, outcome, &stamp)
+
+		return approvalStarted{Result: toolResultOf(out, err), NothingRan: err != nil || out.StartError != ""}
+	}
+}
+
+// newPoolReporterFor returns a factory that builds the progress reporter for a call once its pool
+// directory is known.
+func newPoolReporterFor(req *mcpsdk.CallToolRequest) func(dir string) progressReporter {
+	return func(dir string) progressReporter { return newPoolReporter(req, dir) }
+}
+
+// runManyApproved starts an approved pool and waits as the call asked. The commands and their
+// resolutions come from call, which a task builds again when the answer arrives, so the pool runs the
+// executables the gate judged. A task passes its stamp, which puts the task id, the instant the wait
+// ends, and the arguments that shape the result into the pool's manifest. Member runs carry none of
+// it, so one task id names one record.
+//
+// The wait's clock starts when the pool starts. With wait=false the wait ends at that instant.
+func runManyApproved(ctx context.Context, reg *runRegistry, reporter func(dir string) progressReporter, origin runOrigin, in runManyInput, repeat, parallelism int, call approvalCall, outcome gateOutcome, stamp *taskStamp) (runManyOutput, error) {
+	warning := outcome.Warning
+	excerpt := poolExcerptBytes(in.ExcerptBytes)
+
+	wait := true
+	if in.Wait != nil {
+		wait = *in.Wait
+	}
+
+	resolutions := make(map[string]*model.Resolution, len(call.Argvs))
+	pinned := make(map[string]map[int]string, len(call.Argvs))
+	sandboxes := make(map[string]*approve.Sandbox, len(call.Argvs))
+	skips := make(map[string]string, len(call.Argvs))
+	for i, argv := range call.Argvs {
+		key := model.ArgvKey(argv)
+		if i < len(call.Resolutions) {
+			resolutions[key] = call.Resolutions[i]
+		}
 		if i < len(outcome.Rewrites) {
-			pinned[model.ArgvKey(argv)] = outcome.Rewrites[i]
+			pinned[key] = outcome.Rewrites[i]
 		}
 		if sb := outcome.sandboxAt(i); sb != nil {
-			sandboxes[model.ArgvKey(argv)] = sb
-			skips[model.ArgvKey(argv)] = outcome.skipAt(i)
+			sandboxes[key] = sb
+			skips[key] = outcome.skipAt(i)
 		}
 	}
 
@@ -217,28 +252,44 @@ func handleRunMany(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.C
 
 	// Taken before the supervisor starts, so it bounds the pool's start from below when pool.json
 	// cannot be read later.
-	launched := time.Now()
+	now := time.Now
+	if stamp != nil {
+		now = stamp.Now
+	}
+
+	launched := now()
+	if stamp != nil {
+		spec.TaskInfo = taskInfoFor(stamp, toolRunMany, launched, wait, timeoutMs, excerpt, "")
+	}
 
 	pool, err := model.PoolSupervised(spec)
 	if err != nil {
 		var sf *model.StartFailure
 		if errors.As(err, &sf) {
-			return nil, runManyOutput{ID: sf.RunID, StartError: err.Error()}, nil
+			return runManyOutput{ID: sf.RunID, StartError: err.Error()}, nil
 		}
-		return nil, runManyOutput{}, fmt.Errorf("starting pool: %w", err)
+		return runManyOutput{}, fmt.Errorf("starting pool: %w", err)
 	}
 	if reg != nil {
 		reg.Add(pool.ID, pool.Done, pool.Pid, true)
 	}
-
-	if !wait {
-		return nil, runManyOutput{ID: pool.ID, Started: true, RememberWarning: warning}, nil
+	if stamp != nil && stamp.Started != nil {
+		stamp.Started(pool.ID)
 	}
 
-	waitStart := time.Now()
-	finished, err := waitWithKeepAlive(ctx, pool.Done, nil, time.Duration(timeoutMs)*time.Millisecond, newPoolReporter(req, pool.Dir))
+	if !wait {
+		return runManyOutput{ID: pool.ID, Started: true, RememberWarning: warning}, nil
+	}
+
+	var report progressReporter
+	if reporter != nil {
+		report = reporter(pool.Dir)
+	}
+
+	waitStart := now()
+	finished, err := waitWithKeepAlive(ctx, pool.Done, nil, time.Duration(timeoutMs)*time.Millisecond, report)
 	if err != nil {
-		return nil, runManyOutput{}, err
+		return runManyOutput{}, err
 	}
 
 	out := runManyOutput{ID: pool.ID, RememberWarning: warning, TimedOut: !finished, WaitTimeoutMsUsed: timeoutMs}
@@ -254,15 +305,26 @@ func handleRunMany(ctx context.Context, reg *runRegistry, g *gate, req *mcpsdk.C
 
 			expected = expectedPool(in.Cwd, in.Commands, repeat, parallelism, before)
 		}
-		out.timedOutFields = timedOutFieldsFor(poolStart, waitStart, expected)
+		out.timedOutFields = timedOutFieldsAt(now(), poolStart, waitStart, expected)
 	}
 
 	summary, err := buildPoolSummary(pool.Dir, excerpt)
 	if err != nil {
-		return nil, runManyOutput{}, err
+		return runManyOutput{}, err
 	}
 	out.poolSummary = summary
-	return nil, out, nil
+
+	return out, nil
+}
+
+// poolExcerptBytes is the per-stream excerpt cap a pool call asks for. An absent value is the
+// default, and an explicit zero disables excerpts.
+func poolExcerptBytes(asked *int) int {
+	if asked == nil {
+		return defaultExcerptBytes
+	}
+
+	return min(max(*asked, 0), maxExcerptBytes)
 }
 
 // validateRunMany checks the input against the tool bounds, collecting every

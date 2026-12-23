@@ -23,6 +23,8 @@ type metaFields struct {
 	StdoutLines *int64     `json:"stdout_lines,omitempty"`
 	StderrLines *int64     `json:"stderr_lines,omitempty"`
 	Usage       *Usage     `json:"usage,omitempty"`
+
+	TaskInfo
 }
 
 // metaFieldsFrom builds metaFields populated from a finished run's m.
@@ -44,6 +46,7 @@ func metaFieldsFrom(m *Meta) metaFields {
 		StdoutLines: &stdoutLines,
 		StderrLines: &stderrLines,
 		Usage:       m.Usage,
+		TaskInfo:    m.TaskInfo,
 	}
 	if m.Signal != nil {
 		sig := *m.Signal
@@ -60,6 +63,7 @@ func metaFieldsFromStart(si *StartInfo) metaFields {
 		Cwd:       si.Cwd,
 		SessionID: si.SessionID,
 		StartedAt: &started,
+		TaskInfo:  si.TaskInfo,
 	}
 }
 

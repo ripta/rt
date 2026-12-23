@@ -32,6 +32,8 @@ type metaFields struct {
 	StdoutLines *int64       `json:"stdout_lines,omitempty"`
 	StderrLines *int64       `json:"stderr_lines,omitempty"`
 	Usage       *model.Usage `json:"usage,omitempty"`
+
+	model.TaskInfo
 }
 
 // metaOutput is the result shape for `cg_meta`. State is always populated.
@@ -49,7 +51,7 @@ type metaOutput struct {
 func registerMeta(s *mcpsdk.Server) {
 	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_meta",
-		Description: "Return the run state and meta.json fields for a capture run. Finished runs return state: \"finished\" with all meta fields. In-flight runs return state: \"running\" with command, cwd, and started_at from start.json. Failed-to-start runs return state: \"failed\" with a debug field carrying cwd and the resolution diagnostics. A run spawned by a cg MCP server also carries session_id, the server session that produced it. A pool ID returns the pool state with the manifest in a manifest field. Unknown ID is a tool error.",
+		Description: "Return the run state and meta.json fields for a capture run. Finished runs return state: \"finished\" with all meta fields. In-flight runs return state: \"running\" with command, cwd, and started_at from start.json. Failed-to-start runs return state: \"failed\" with a debug field carrying cwd and the resolution diagnostics. A run spawned by a cg MCP server also carries session_id, the server session that produced it. A run that an approval task started also carries task_id, task_tool, wait_until, wait_timeout_ms, excerpt_bytes, and excerpt_from, which let a restarted server answer for the task. A pool's manifest carries them when a task started the pool. A pool ID returns the pool state with the manifest in a manifest field. Unknown ID is a tool error.",
 	}, handleMeta)
 }
 
@@ -125,6 +127,7 @@ func metaFieldsFrom(m *model.Meta) metaFields {
 		StdoutLines: &stdoutLines,
 		StderrLines: &stderrLines,
 		Usage:       m.Usage,
+		TaskInfo:    m.TaskInfo,
 	}
 	if m.Signal != nil {
 		sig := *m.Signal
@@ -141,5 +144,6 @@ func metaFieldsFromStart(si *model.StartInfo) metaFields {
 		Cwd:       si.Cwd,
 		SessionID: si.SessionID,
 		StartedAt: &started,
+		TaskInfo:  si.TaskInfo,
 	}
 }

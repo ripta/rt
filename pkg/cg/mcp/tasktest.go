@@ -2,11 +2,11 @@ package mcp
 
 import (
 	"context"
-	"crypto/rand"
-	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
+	"os"
 	"slices"
 	"strings"
 	"sync"
@@ -15,13 +15,6 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
 	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 )
-
-// tasksExtension names the MCP tasks extension. A client that can follow a task lists it under
-// extensions in its per-request capabilities, and a server that may answer with one lists it in its
-// own capabilities.
-//
-// See https://github.com/modelcontextprotocol/ext-tasks/blob/main/specification/2026-07-28/tasks.md
-const tasksExtension = "io.modelcontextprotocol/tasks"
 
 // taskProbeTool is the diagnostic that answers its own calls with a task. It exists to observe how
 // a client follows a task that waits on a person, and what it does with an open form when the task
@@ -34,14 +27,9 @@ const (
 	taskCaseCancel   = "cancel"
 	taskCaseComplete = "complete"
 	taskCaseLog      = "log"
-)
-
-const (
-	taskWorking       = "working"
-	taskInputRequired = "input_required"
-	taskCompleted     = "completed"
-	taskFailed        = "failed"
-	taskCancelled     = "cancelled"
+	taskCaseWorking  = "working"
+	taskCaseAddKey   = "addkey"
+	taskCaseSync     = "sync"
 )
 
 // taskProbeKey names the input request for form i, counting from 1. Keys are unique over a task's
@@ -53,6 +41,8 @@ func taskProbeKey(i int) string {
 // taskProbeMaxRequests bounds the forms one probe task asks. It sits above Claude Code's cap of 16
 // input keys per task, so the probe can show what a task past the cap does.
 const taskProbeMaxRequests = 20
+
+const taskProbeDefaultMessage = "cg task probe: answer this form, or leave it open to see what happens when the task ends."
 
 // taskProbePollMs is the poll interval the probe asks for. It is short so a deadline shows up within
 // a couple of seconds of passing.
@@ -67,10 +57,20 @@ const (
 const taskProbeMaxEvents = 500
 
 type taskProbeInput struct {
-	Case         string `json:"case,omitempty" jsonschema:"answer: wait for the form's answer; fail: fail the task if the form is unanswered after after_seconds; cancel: cancel the task instead; complete: no form, complete after after_seconds; log: return the probe's event log (default fail)"`
+	Case         string `json:"case,omitempty" jsonschema:"answer: wait for the form's answer; fail: fail the task if the form is unanswered after after_seconds; cancel: cancel the task instead; complete: no form, complete after after_seconds; working: no form, stay working until the client cancels; addkey: after the forms are answered, ask one more form under a fresh key; sync: no task, return the forms as input requests; log: return the probe's event log (default fail)"`
 	AfterSeconds int    `json:"after_seconds,omitempty" jsonschema:"seconds until fail, cancel or complete ends the task (1-600, default 20)"`
 	Message      string `json:"message,omitempty" jsonschema:"prompt the form shows; a default is used when empty"`
-	Requests     int    `json:"requests,omitempty" jsonschema:"forms the task asks at once, each under its own input key (1-20, default 1); the task completes when every form is answered"`
+	Requests     int    `json:"requests,omitempty" jsonschema:"forms the call asks at once, each under its own input key (1-20, default 1); a task completes when every form is answered"`
+	TTLMs        *int64 `json:"ttl_ms,omitempty" jsonschema:"ttlMs the task carries, in milliseconds; omitted sends null"`
+}
+
+// taskProbeSpec is a probe call's arguments with the defaults applied.
+type taskProbeSpec struct {
+	Case     string
+	After    time.Duration
+	Requests int
+	Message  string
+	TTLMs    *int64
 }
 
 // taskProbeOutput is what the probe's tool returns when it does not answer with a task: either the
@@ -92,140 +92,61 @@ type taskEvent struct {
 	TaskID string    `json:"task_id,omitempty"`
 	Status string    `json:"status,omitempty"`
 	Detail string    `json:"detail,omitempty"`
+
+	// Caps is the request's per-request client capabilities, exactly as the client sent them. Meta is
+	// the whole _meta object, so a field outside the capabilities that tells surfaces apart shows too.
+	//
+	// Both are maps because go-sdk derives the tool's output schema from them. It reads json.RawMessage
+	// as an array, which rejects the object a log carries.
+	Caps map[string]any `json:"caps,omitempty"`
+	Meta map[string]any `json:"meta,omitempty"`
 }
 
-// probeTask is one task the probe created. A deadline-driven status change is applied lazily, when
-// a request next reads the task, so the probe needs no timers.
-type probeTask struct {
-	ID        string
-	Case      string
-	Message   string
-	After     time.Duration
-	CreatedAt time.Time
-	UpdatedAt time.Time
-	Status    string
-	Requests  int
-	Answers   map[string]*mcpsdk.ElicitResult
-	Note      string
-}
-
-// taskProbe holds the probe's tasks and its event log. now is injected so tests drive the deadline.
+// taskProbe is the probe tool's state: its event log, and the shared task layer its tasks live in.
 type taskProbe struct {
+	layer *taskLayer
+
+	// mu guards events, and is a leaf lock: nothing is called while it is held.
 	mu     sync.Mutex
-	now    func() time.Time
-	tasks  map[string]*probeTask
 	events []taskEvent
+
+	// logPath, when set, receives every event as a JSON line. The in-memory log dies with the server,
+	// so a run that restarts the server reads the file instead.
+	logPath string
 }
 
-func newTaskProbe(now func() time.Time) *taskProbe {
-	return &taskProbe{now: now, tasks: map[string]*probeTask{}}
+// newTaskProbe builds a probe on layer and makes the layer's observations its log.
+func newTaskProbe(layer *taskLayer) *taskProbe {
+	p := &taskProbe{layer: layer}
+	layer.setObserver(p.observe)
+
+	return p
 }
 
-// taskWire is a task as the extension puts it on the wire. As the result of tools/call it carries
-// resultType "task". As the result of tasks/get it carries resultType "complete" and the fields its
-// status needs.
-type taskWire struct {
-	mcpsdk.ResultBase
-
-	ResultType     string                      `json:"resultType"`
-	TaskID         string                      `json:"taskId"`
-	Status         string                      `json:"status"`
-	StatusMessage  string                      `json:"statusMessage,omitempty"`
-	CreatedAt      string                      `json:"createdAt"`
-	LastUpdatedAt  string                      `json:"lastUpdatedAt"`
-	TTLMs          *int64                      `json:"ttlMs"`
-	PollIntervalMs int                         `json:"pollIntervalMs,omitempty"`
-	InputRequests  map[string]taskInputRequest `json:"inputRequests,omitempty"`
-	Result         *mcpsdk.CallToolResult      `json:"result,omitempty"`
-	Error          *taskError                  `json:"error,omitempty"`
+func (p *taskProbe) observe(o taskObservation) {
+	p.record(taskEvent{At: o.At, Method: o.Method, TaskID: o.TaskID, Status: o.Status, Detail: o.Detail})
 }
 
-// taskInputRequest is one request in a task's inputRequests map.
-type taskInputRequest struct {
-	Method string               `json:"method"`
-	Params *mcpsdk.ElicitParams `json:"params"`
-}
-
-// taskError is the JSON-RPC error object a failed task carries.
-type taskError struct {
-	Code    int64  `json:"code"`
-	Message string `json:"message"`
-}
-
-type taskIDParams struct {
-	mcpsdk.ParamsBase
-
-	TaskID string `json:"taskId"`
-}
-
-type taskUpdateParams struct {
-	mcpsdk.ParamsBase
-
-	TaskID         string                     `json:"taskId"`
-	InputResponses map[string]json.RawMessage `json:"inputResponses"`
-}
-
-// taskAck is the empty result of tasks/update and tasks/cancel.
-type taskAck struct {
-	mcpsdk.ResultBase
-
-	ResultType string `json:"resultType"`
-}
-
-func registerTaskTest(s *mcpsdk.Server, p *taskProbe) error {
+func registerTaskTest(s *mcpsdk.Server, p *taskProbe) {
 	addTool(s, &mcpsdk.Tool{
 		Name:        taskProbeTool,
-		Description: "Diagnostic: answer this call with an MCP task (tasks extension) whose form waits on the user, to observe how the client follows the task and what it does with the form when the task ends unanswered. Cases: answer, fail, cancel, complete, and log, which returns every request and status change the probe saw. It runs nothing.",
+		Description: "Diagnostic: answer this call with an MCP task (tasks extension) whose form waits on the user, to observe how the client follows the task and what it does with the form when the task ends unanswered. Cases: answer, fail, cancel, complete, working, addkey, sync (input requests with no task), and log, which returns every request and status change the probe saw. It runs nothing.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in taskProbeInput) (*mcpsdk.CallToolResult, taskProbeOutput, error) {
-		return nil, p.untasked(req, in), nil
+		res, out := p.handle(ctx, req, in)
+
+		return res, out, nil
 	})
-
-	s.AddReceivingMiddleware(p.middleware)
-
-	if err := mcpsdk.AddReceivingCustomMethod(s, "tasks/get", p.get); err != nil {
-		return err
-	}
-	if err := mcpsdk.AddReceivingCustomMethod(s, "tasks/update", p.update); err != nil {
-		return err
-	}
-
-	return mcpsdk.AddReceivingCustomMethod(s, "tasks/cancel", p.cancel)
-}
-
-// middleware answers a call to the probe tool with a task when the client can follow one. Every
-// other call, and a probe call that gets no task, falls through to the normal handler.
-func (p *taskProbe) middleware(next mcpsdk.MethodHandler) mcpsdk.MethodHandler {
-	return func(ctx context.Context, method string, req mcpsdk.Request) (mcpsdk.Result, error) {
-		call, ok := req.(*mcpsdk.CallToolRequest)
-		if method != "tools/call" || !ok || call.Params == nil || call.Params.Name != taskProbeTool {
-			return next(ctx, method, req)
-		}
-
-		var in taskProbeInput
-		if len(call.Params.Arguments) > 0 {
-			if err := json.Unmarshal(call.Params.Arguments, &in); err != nil {
-				return next(ctx, method, req)
-			}
-		}
-
-		kase, after, requests, err := taskProbeArgs(in)
-		if err != nil || kase == taskCaseLog || !clientFollowsTasks(call) {
-			return next(ctx, method, req)
-		}
-
-		return p.create(kase, after, requests, in.Message)
-	}
 }
 
 // taskProbeArgs applies the defaults and rejects a case, delay, or form count outside the probe's
 // range.
-func taskProbeArgs(in taskProbeInput) (string, time.Duration, int, error) {
+func taskProbeArgs(in taskProbeInput) (taskProbeSpec, error) {
 	kase := in.Case
 	if kase == "" {
 		kase = taskCaseFail
 	}
-	if !slices.Contains([]string{taskCaseAnswer, taskCaseFail, taskCaseCancel, taskCaseComplete, taskCaseLog}, kase) {
-		return "", 0, 0, fmt.Errorf("unknown case %q (want answer, fail, cancel, complete, or log)", kase)
+	if !slices.Contains([]string{taskCaseAnswer, taskCaseFail, taskCaseCancel, taskCaseComplete, taskCaseLog, taskCaseWorking, taskCaseAddKey, taskCaseSync}, kase) {
+		return taskProbeSpec{}, fmt.Errorf("unknown case %q (want answer, fail, cancel, complete, working, addkey, sync, or log)", kase)
 	}
 
 	after := in.AfterSeconds
@@ -233,7 +154,7 @@ func taskProbeArgs(in taskProbeInput) (string, time.Duration, int, error) {
 		after = taskProbeDefaultAfter
 	}
 	if after < 1 || after > taskProbeMaxAfter {
-		return "", 0, 0, fmt.Errorf("after_seconds must be between 1 and %d, got %d", taskProbeMaxAfter, after)
+		return taskProbeSpec{}, fmt.Errorf("after_seconds must be between 1 and %d, got %d", taskProbeMaxAfter, after)
 	}
 
 	requests := in.Requests
@@ -241,29 +162,48 @@ func taskProbeArgs(in taskProbeInput) (string, time.Duration, int, error) {
 		requests = 1
 	}
 	if requests < 1 || requests > taskProbeMaxRequests {
-		return "", 0, 0, fmt.Errorf("requests must be between 1 and %d, got %d", taskProbeMaxRequests, requests)
+		return taskProbeSpec{}, fmt.Errorf("requests must be between 1 and %d, got %d", taskProbeMaxRequests, requests)
 	}
 
-	return kase, time.Duration(after) * time.Second, requests, nil
-}
-
-// clientFollowsTasks reports whether the call's per-request capabilities list the tasks extension.
-// The extension rides each request at protocol 2026-07-28 and later, so the session's initialize
-// capabilities are not consulted.
-func clientFollowsTasks(req *mcpsdk.CallToolRequest) bool {
-	caps := req.ClientCapabilities()
-	if caps == nil {
-		return false
+	message := in.Message
+	if message == "" {
+		message = taskProbeDefaultMessage
 	}
 
-	_, ok := caps.Extensions[tasksExtension]
-
-	return ok
+	return taskProbeSpec{Case: kase, After: time.Duration(after) * time.Second, Requests: requests, Message: message, TTLMs: in.TTLMs}, nil
 }
 
-// untasked is the tool's own answer: the event log for the log case, or else why the call got no
-// task, with what the request carried.
-func (p *taskProbe) untasked(req *mcpsdk.CallToolRequest, in taskProbeInput) taskProbeOutput {
+// callMeta holds what a call's _meta says about the client, as the client sent it, so the log shows
+// fields go-sdk's typed capabilities drop.
+type callMeta struct {
+	Caps map[string]any
+	Meta map[string]any
+}
+
+func clientMeta(req *mcpsdk.CallToolRequest) callMeta {
+	var m callMeta
+
+	meta := req.Params.GetMeta()
+	if caps, ok := meta[mcpsdk.MetaKeyClientCapabilities].(map[string]any); ok {
+		m.Caps = caps
+	}
+	if len(meta) > 0 {
+		m.Meta = map[string]any(meta)
+	}
+
+	return m
+}
+
+func (m callMeta) event(e taskEvent) taskEvent {
+	e.Caps, e.Meta = m.Caps, m.Meta
+
+	return e
+}
+
+// handle is the tool's answer. It offers the layer a task when the client can follow one. Otherwise
+// it answers with the event log for the log case, the input requests for the sync case, or else why
+// the call got no task, with what the request carried.
+func (p *taskProbe) handle(ctx context.Context, req *mcpsdk.CallToolRequest, in taskProbeInput) (*mcpsdk.CallToolResult, taskProbeOutput) {
 	out := taskProbeOutput{ProtocolVersion: negotiatedVersion(req)}
 	if caps := req.ClientCapabilities(); caps != nil {
 		for name := range caps.Extensions {
@@ -272,282 +212,237 @@ func (p *taskProbe) untasked(req *mcpsdk.CallToolRequest, in taskProbeInput) tas
 		slices.Sort(out.Extensions)
 	}
 
-	kase, _, _, err := taskProbeArgs(in)
+	spec, err := taskProbeArgs(in)
 	if err != nil {
 		out.Error = err.Error()
-		return out
+		return nil, out
 	}
 
-	p.mu.Lock()
-	defer p.mu.Unlock()
+	switch spec.Case {
+	case taskCaseLog:
+		p.layer.store.settleAll(p.layer.store.now())
 
-	if kase == taskCaseLog {
-		p.settleAll()
+		p.mu.Lock()
 		out.Events = slices.Clone(p.events)
-		return out
+		p.mu.Unlock()
+
+		return nil, out
+
+	case taskCaseSync:
+		return p.synchronous(req, spec, out)
 	}
 
-	out.Note = fmt.Sprintf("no task: the request's client capabilities do not list the %s extension", tasksExtension)
-	p.record(taskEvent{Method: "tools/call", Detail: out.Note})
+	if !clientFollowsTasks(req) {
+		out.Note = fmt.Sprintf("no task: the request's client capabilities do not list the %s extension", tasksExtension)
+		p.record(clientMeta(req).event(taskEvent{Method: "tools/call", Detail: out.Note}))
 
-	return out
+		return nil, out
+	}
+
+	w, err := p.layer.offer(ctx, spec.taskSpec())
+	switch {
+	case w != nil:
+		p.record(clientMeta(req).event(taskEvent{Method: "tools/call", TaskID: w.TaskID, Status: w.Status, Detail: fmt.Sprintf("created for case %s, deadline %s, %d form(s)", spec.Case, spec.After, len(w.InputRequests))}))
+
+		return nil, taskProbeOutput{TaskCreated: true}
+
+	case errors.Is(err, errTaskStoreFull):
+		out.Note = "no task: " + err.Error()
+
+	case err != nil:
+		out.Error = err.Error()
+
+	default:
+		out.Note = "no task: the server did not offer one for this call"
+	}
+
+	p.record(clientMeta(req).event(taskEvent{Method: "tools/call", Detail: out.Note + out.Error}))
+
+	return nil, out
 }
 
-func (p *taskProbe) create(kase string, after time.Duration, requests int, message string) (mcpsdk.Result, error) {
-	id, err := newTaskID()
-	if err != nil {
-		return nil, fmt.Errorf("creating task id: %w", err)
-	}
+// synchronous asks the sync case's forms as input requests, with no task. The retry that carries the
+// answers reports which forms came back.
+func (p *taskProbe) synchronous(req *mcpsdk.CallToolRequest, spec taskProbeSpec, out taskProbeOutput) (*mcpsdk.CallToolResult, taskProbeOutput) {
+	answers := req.Params.InputResponses
+	if req.Params.RequestState != taskCaseSync {
+		irs := make(mcpsdk.InputRequestMap, spec.Requests)
+		for i := 1; i <= spec.Requests; i++ {
+			irs[taskProbeKey(i)] = taskProbeForm(spec.Message, i, spec.Requests)
+		}
 
-	if message == "" {
-		message = "cg task probe: answer this form, or leave it open to see what happens when the task ends."
-	}
+		p.record(clientMeta(req).event(taskEvent{Method: "tools/call", Detail: fmt.Sprintf("synchronous: asked %d form(s) as input requests", spec.Requests)}))
 
-	now := p.now()
-	t := &probeTask{ID: id, Case: kase, Message: message, After: after, CreatedAt: now, UpdatedAt: now, Status: taskInputRequired, Requests: requests, Answers: map[string]*mcpsdk.ElicitResult{}}
-	if kase == taskCaseComplete {
-		t.Status = taskWorking
-	}
-
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	p.tasks[id] = t
-	p.record(taskEvent{Method: "tools/call", TaskID: id, Status: t.Status, Detail: fmt.Sprintf("created for case %s, deadline %s, %d form(s)", kase, after, requests)})
-
-	w := t.wire()
-	w.ResultType = "task"
-
-	return w, nil
-}
-
-func (p *taskProbe) get(ctx context.Context, ss *mcpsdk.ServerSession, params *taskIDParams) (*taskWire, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	t, ok := p.tasks[params.TaskID]
-	if !ok {
-		p.record(taskEvent{Method: "tasks/get", TaskID: params.TaskID, Detail: "unknown task"})
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown task " + params.TaskID}
-	}
-
-	p.settle(t)
-	p.record(taskEvent{Method: "tasks/get", TaskID: t.ID, Status: t.Status})
-
-	w := t.wire()
-	w.ResultType = "complete"
-
-	return w, nil
-}
-
-// update records the answers to the task's forms, and completes the task once every form is
-// answered. Each update is logged with the keys it carried, which shows whether the client sends the
-// answers together or one form at a time. An answer that arrives after the task ended is logged and
-// ignored, as the extension says: it is the evidence that the client left the form open.
-func (p *taskProbe) update(ctx context.Context, ss *mcpsdk.ServerSession, params *taskUpdateParams) (*taskAck, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-
-	ack := &taskAck{ResultType: "complete"}
-
-	t, ok := p.tasks[params.TaskID]
-	if !ok {
-		p.record(taskEvent{Method: "tasks/update", TaskID: params.TaskID, Detail: "unknown task"})
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown task " + params.TaskID}
-	}
-
-	p.settle(t)
-
-	keys := slices.Sorted(maps.Keys(params.InputResponses))
-
-	if t.Status != taskInputRequired {
-		p.record(taskEvent{Method: "tasks/update", TaskID: t.ID, Status: t.Status, Detail: fmt.Sprintf("late answer for %v ignored: the task already ended", keys)})
-		return ack, nil
+		return &mcpsdk.CallToolResult{InputRequests: irs, RequestState: taskCaseSync}, out
 	}
 
 	var notes []string
-	for _, key := range keys {
-		if !t.outstanding(key) {
-			notes = append(notes, key+" ignored: not outstanding")
-			continue
+	for _, key := range slices.Sorted(maps.Keys(answers)) {
+		if res, ok := answers[key].(*mcpsdk.ElicitResult); ok {
+			notes = append(notes, fmt.Sprintf("%s %q", key, res.Action))
+		} else {
+			notes = append(notes, fmt.Sprintf("%s answered with %T", key, answers[key]))
 		}
-
-		var res mcpsdk.ElicitResult
-		if err := json.Unmarshal(params.InputResponses[key], &res); err != nil {
-			notes = append(notes, fmt.Sprintf("%s undecodable: %v", key, err))
-			continue
-		}
-
-		t.Answers[key] = &res
-		notes = append(notes, fmt.Sprintf("%s %q", key, res.Action))
 	}
 
-	if len(t.Answers) == t.Requests {
-		t.Status = taskCompleted
-		t.UpdatedAt = p.now()
-	}
-	p.record(taskEvent{Method: "tasks/update", TaskID: t.ID, Status: t.Status, Detail: fmt.Sprintf("%d key(s) in this update: %s; %d of %d answered", len(keys), strings.Join(notes, ", "), len(t.Answers), t.Requests)})
+	out.Note = fmt.Sprintf("synchronous: %d of %d form(s) answered: %s", len(answers), spec.Requests, strings.Join(notes, ", "))
+	p.record(clientMeta(req).event(taskEvent{Method: "tools/call", Detail: out.Note}))
 
-	return ack, nil
+	return nil, out
 }
 
-func (p *taskProbe) cancel(ctx context.Context, ss *mcpsdk.ServerSession, params *taskIDParams) (*taskAck, error) {
+// taskSpec is the store's spec for the probe case. The cases with no form start working. The ones
+// that end by themselves carry a fixed deadline, and answer and addkey wait for a person.
+func (s taskProbeSpec) taskSpec() taskSpec {
+	ts := taskSpec{Kind: &taskProbeKind{spec: s}, Status: taskInputRequired, TTLMs: s.TTLMs, PollMs: taskProbePollMs}
+
+	switch s.Case {
+	case taskCaseComplete:
+		ts.Status = taskWorking
+		ts.After = s.After
+
+	case taskCaseWorking:
+		ts.Status = taskWorking
+
+	default:
+		ts.Forms = make(map[string]*mcpsdk.ElicitParams, s.Requests)
+		for i := 1; i <= s.Requests; i++ {
+			ts.Forms[taskProbeKey(i)] = taskProbeForm(s.Message, i, s.Requests)
+		}
+
+		if s.Case == taskCaseFail || s.Case == taskCaseCancel {
+			ts.After = s.After
+		}
+	}
+
+	return ts
+}
+
+// taskProbeKind is the probe's behavior as a kind of task.
+type taskProbeKind struct {
+	spec taskProbeSpec
+
+	// added is set once an addkey task has asked its extra form. It is guarded by the task's lock.
+	added bool
+}
+
+func (k *taskProbeKind) Answered(v taskView) taskStep {
+	if len(v.Outstanding) > 0 {
+		return taskStep{Next: stepWait}
+	}
+
+	if k.spec.Case == taskCaseAddKey && !k.added {
+		k.added = true
+		n := len(v.Forms) + 1
+
+		return taskStep{Next: stepAsk, Ask: map[string]*mcpsdk.ElicitParams{taskProbeKey(n): taskProbeForm(k.spec.Message, n, n)}}
+	}
+
+	return taskStep{Next: stepDone, Out: k.completed(v)}
+}
+
+func (k *taskProbeKind) Expire(at time.Time, v taskView) taskOutcome {
+	switch k.spec.Case {
+	case taskCaseFail:
+		note := fmt.Sprintf("no answer to the form within %s; nothing ran", k.spec.After)
+
+		return taskOutcome{Status: taskFailed, Err: &taskError{Code: jsonrpc.CodeInternalError, Message: note}, Message: note, NothingRan: true}
+
+	case taskCaseCancel:
+		return taskOutcome{Status: taskCancelled, Message: fmt.Sprintf("the server cancelled the task after %s without an answer", k.spec.After), NothingRan: true}
+
+	default:
+		return k.completed(v)
+	}
+}
+
+func (k *taskProbeKind) Cancel(taskView) (taskOutcome, bool) {
+	return taskOutcome{Status: taskCancelled, Message: "cancelled at the client's request", NothingRan: true}, true
+}
+
+func (k *taskProbeKind) StatusMessage(status string, v taskView) string {
+	if status == taskInputRequired {
+		return fmt.Sprintf("waiting for %d of %d form(s)", len(v.Outstanding), len(v.Forms))
+	}
+
+	if k.spec.Case == taskCaseWorking {
+		return "working until the client cancels"
+	}
+
+	return fmt.Sprintf("completing after %s", k.spec.After)
+}
+
+func (k *taskProbeKind) completed(v taskView) taskOutcome {
+	text := fmt.Sprintf("cg task probe: task %s completed after %s with no form", v.ID, k.spec.After)
+
+	if len(v.Answers) > 0 {
+		var parts []string
+		for _, key := range slices.Sorted(maps.Keys(v.Answers)) {
+			res := v.Answers[key]
+
+			content, err := json.Marshal(res.Content)
+			if err != nil {
+				content = []byte("{}")
+			}
+
+			parts = append(parts, fmt.Sprintf("answered %q with content %s", res.Action, content))
+		}
+
+		text = fmt.Sprintf("cg task probe: task %s %s", v.ID, strings.Join(parts, "; "))
+	}
+
+	return taskOutcome{Status: taskCompleted, Result: &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: text}}}}
+}
+
+// record appends to the log and drops the oldest events past the cap.
+func (p *taskProbe) record(e taskEvent) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	t, ok := p.tasks[params.TaskID]
-	if !ok {
-		p.record(taskEvent{Method: "tasks/cancel", TaskID: params.TaskID, Detail: "unknown task"})
-		return nil, &jsonrpc.Error{Code: jsonrpc.CodeInvalidParams, Message: "unknown task " + params.TaskID}
-	}
-
-	p.settle(t)
-	if !t.terminal() {
-		t.Status = taskCancelled
-		t.Note = "cancelled at the client's request"
-		t.UpdatedAt = p.now()
-	}
-	p.record(taskEvent{Method: "tasks/cancel", TaskID: t.ID, Status: t.Status})
-
-	return &taskAck{ResultType: "complete"}, nil
-}
-
-// settle applies a passed deadline. The caller holds p.mu.
-func (p *taskProbe) settle(t *probeTask) {
-	if t.terminal() || t.Case == taskCaseAnswer {
-		return
-	}
-
-	deadline := t.CreatedAt.Add(t.After)
-	if p.now().Before(deadline) {
-		return
-	}
-
-	switch t.Case {
-	case taskCaseFail:
-		t.Status = taskFailed
-		t.Note = fmt.Sprintf("no answer to the form within %s; nothing ran", t.After)
-	case taskCaseCancel:
-		t.Status = taskCancelled
-		t.Note = fmt.Sprintf("the server cancelled the task after %s without an answer", t.After)
-	case taskCaseComplete:
-		t.Status = taskCompleted
-	}
-	t.UpdatedAt = deadline
-
-	p.record(taskEvent{At: deadline, Method: "deadline", TaskID: t.ID, Status: t.Status, Detail: t.Note})
-}
-
-// settleAll applies every passed deadline, so the log shows them even when no client polled since.
-func (p *taskProbe) settleAll() {
-	for _, t := range p.tasks {
-		p.settle(t)
-	}
-}
-
-// record appends to the log and drops the oldest events past the cap. The caller holds p.mu.
-func (p *taskProbe) record(e taskEvent) {
 	if e.At.IsZero() {
-		e.At = p.now()
+		e.At = p.layer.store.now()
 	}
 
 	p.events = append(p.events, e)
 	if len(p.events) > taskProbeMaxEvents {
 		p.events = slices.Delete(p.events, 0, len(p.events)-taskProbeMaxEvents)
 	}
+
+	p.appendToFile(e)
 }
 
-// outstanding reports whether key names one of the task's forms that has no answer yet.
-func (t *probeTask) outstanding(key string) bool {
-	for i := 1; i <= t.Requests; i++ {
-		if taskProbeKey(i) == key {
-			_, answered := t.Answers[key]
-			return !answered
-		}
+// appendToFile writes e to the log file when one is set. A diagnostic loses a line rather than failing
+// the request that produced it.
+func (p *taskProbe) appendToFile(e taskEvent) {
+	if p.logPath == "" {
+		return
 	}
 
-	return false
+	line, err := json.Marshal(e)
+	if err != nil {
+		return
+	}
+
+	f, err := os.OpenFile(p.logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+
+	_, _ = f.Write(append(line, '\n'))
 }
 
-func (t *probeTask) terminal() bool {
-	return t.Status == taskCompleted || t.Status == taskFailed || t.Status == taskCancelled
-}
-
-// wire renders the task with the fields its status requires. The caller sets ResultType.
-func (t *probeTask) wire() *taskWire {
-	w := &taskWire{
-		TaskID:         t.ID,
-		Status:         t.Status,
-		CreatedAt:      t.CreatedAt.UTC().Format(time.RFC3339Nano),
-		LastUpdatedAt:  t.UpdatedAt.UTC().Format(time.RFC3339Nano),
-		PollIntervalMs: taskProbePollMs,
+// taskProbeForm is form i of n, counting from 1.
+func taskProbeForm(message string, i, n int) *mcpsdk.ElicitParams {
+	if n > 1 {
+		message = fmt.Sprintf("%s\n\n[form %d of %d]", message, i, n)
 	}
 
-	switch t.Status {
-	case taskInputRequired:
-		w.StatusMessage = fmt.Sprintf("waiting for %d of %d form(s)", t.Requests-len(t.Answers), t.Requests)
-		w.InputRequests = map[string]taskInputRequest{}
-		for i := 1; i <= t.Requests; i++ {
-			key := taskProbeKey(i)
-			if !t.outstanding(key) {
-				continue
-			}
-
-			message := t.Message
-			if t.Requests > 1 {
-				message = fmt.Sprintf("%s\n\n[form %d of %d]", t.Message, i, t.Requests)
-			}
-
-			w.InputRequests[key] = taskInputRequest{Method: "elicitation/create", Params: &mcpsdk.ElicitParams{
-				Mode:    "form",
-				Message: message,
-				RequestedSchema: obj(map[string]any{
-					"note": map[string]any{"type": "string", "title": "Note", "description": "anything; the probe echoes it back"},
-				}),
-			}}
-		}
-	case taskWorking:
-		w.StatusMessage = fmt.Sprintf("completing after %s", t.After)
-	case taskCompleted:
-		w.Result = &mcpsdk.CallToolResult{Content: []mcpsdk.Content{&mcpsdk.TextContent{Text: t.completedText()}}}
-	case taskFailed:
-		w.StatusMessage = t.Note
-		w.Error = &taskError{Code: jsonrpc.CodeInternalError, Message: t.Note}
-	case taskCancelled:
-		w.StatusMessage = t.Note
+	return &mcpsdk.ElicitParams{
+		Mode:    "form",
+		Message: message,
+		RequestedSchema: obj(map[string]any{
+			"note": map[string]any{"type": "string", "title": "Note", "description": "anything; the probe echoes it back"},
+		}),
 	}
-
-	return w
-}
-
-func (t *probeTask) completedText() string {
-	if len(t.Answers) == 0 {
-		return fmt.Sprintf("cg task probe: task %s completed after %s with no form", t.ID, t.After)
-	}
-
-	var parts []string
-	for i := 1; i <= t.Requests; i++ {
-		res, ok := t.Answers[taskProbeKey(i)]
-		if !ok {
-			continue
-		}
-
-		content, err := json.Marshal(res.Content)
-		if err != nil {
-			content = []byte("{}")
-		}
-
-		parts = append(parts, fmt.Sprintf("answered %q with content %s", res.Action, content))
-	}
-
-	return fmt.Sprintf("cg task probe: task %s %s", t.ID, strings.Join(parts, "; "))
-}
-
-func newTaskID() (string, error) {
-	var b [12]byte
-	if _, err := rand.Read(b[:]); err != nil {
-		return "", err
-	}
-
-	return "cg-probe-" + hex.EncodeToString(b[:]), nil
 }

@@ -92,12 +92,12 @@ func TestHandleWaitFastPathSupervised(t *testing.T) {
 	reg := newRunRegistry()
 
 	async := false
-	_, started, err := handleRun(context.Background(), reg, nil, nil, runOrigin{}, runInput{
+	_, started, err := runWithTasks(context.Background(), reg, nil, nil, runOrigin{}, nil, runInput{
 		Command: []string{"sh", "-c", "sleep 0.2; echo fp"},
 		Wait:    &async,
 	})
 	if err != nil {
-		t.Fatalf("handleRun: %v", err)
+		t.Fatalf("runWithTasks: %v", err)
 	}
 	if !started.Started {
 		t.Fatalf("run not started: %+v", started)

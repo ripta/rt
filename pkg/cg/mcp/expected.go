@@ -33,11 +33,16 @@ type timedOutFields struct {
 // timedOutFieldsFor builds the timed-out fields. A zero start means the recorded start is gone,
 // so the elapsed time counts from fallback instead.
 func timedOutFieldsFor(start, fallback time.Time, history *historyInfo) timedOutFields {
+	return timedOutFieldsAt(time.Now(), start, fallback, history)
+}
+
+// timedOutFieldsAt is timedOutFieldsFor with the current time given, so a task's clock dates it.
+func timedOutFieldsAt(now, start, fallback time.Time, history *historyInfo) timedOutFields {
 	if start.IsZero() {
 		start = fallback
 	}
 
-	elapsed := time.Since(start).Milliseconds()
+	elapsed := now.Sub(start).Milliseconds()
 
 	return timedOutFields{ElapsedMs: &elapsed, History: history}
 }
