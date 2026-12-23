@@ -75,7 +75,8 @@ func (lm LayerMatches) DecidingRules() []*Rule {
 // It lists allows only. A deny or a restrict that matched is not a match here. A wrapper chain is
 // listed whenever it competes, which includes a peel refused because a wrapper lacks the env permit,
 // and is then listed with the rules its inner layer settled on. A wrapper whose peel does not compete,
-// because the inner layer prompts or a restrict refuses it, is not listed.
+// because the inner layer prompts or a restrict refuses it, is not listed. A failed wrapper rule's
+// chain that lost to the deciding allows is listed below them when a sandbox is at stake.
 func (rs *Ruleset) Explain(subj Subject, env map[string]string, resolve Resolver) []LayerMatches {
 	if len(subj.Argv) == 0 || rs.Mode == ModeAllowAll || rs.Mode == ModeDenyAll {
 		return nil
@@ -92,7 +93,17 @@ func (rs *Ruleset) Explain(subj Subject, env map[string]string, resolve Resolver
 	out := make([]LayerMatches, 0, len(chain))
 	for _, cl := range chain {
 		l := e.layerAt(cl.Offset)
-		peel := e.layerPeel(l, cl.strictAbove || l.guardedWhy != "")
+
+		s := cl.settled
+		if s == nil {
+			s = e.settle(cl.Offset, false)
+		}
+
+		peel := s.peel
+		if s.outranked != nil {
+			peel = s.outranked
+		}
+
 		out = append(out, LayerMatches{Offset: cl.Offset, Argv: l.argv, Matches: explainLayer(matching(e.rs.Allow, l), peel)})
 	}
 

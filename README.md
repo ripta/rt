@@ -1374,25 +1374,42 @@ catches these.
 - A `tmux` command with an argument that ends in an unescaped `;`, other than the
   last one. `tmux` runs what follows as another command.
 
-For allow rules, a failed rule counts for nothing, with one exception. It refuses
-the call when both of these hold.
+For allow rules, cg holds a failed rule to what would have happened had it
+passed. When the call would then run under a sandbox or be refused, the call is
+refused or runs under that same sandbox. It may get the verdict it would get with
+the rule deleted only when, with the rule passing, it would run with no sandbox
+or prompt.
 
-- It leads to a command whose rule names a sandbox.
-- It would have been the rule that peels had it passed. No passing wrapper rule
-  that matches the same command peels ahead of it, or equal with it.
+So a failed rule still ranks in the peel's place:
 
-"Ahead" is the order that picks the peel: the longer rule, then a path-form rule
-over a bare-name one, then a project rule over a global one. So a failed path-form
-rule refuses beside a passing bare-name rule of the same length. A failed project
-rule refuses beside the same rule passing in the global file.
+- When an allow rule outranks or ties its chain and wins, that allow rule
+  decides the call. One thing can still overrule it: a passing wrapper rule
+  whose chain outranks the allow. That chain then counts too.
+- When its chain decides, and the call would be refused or sandboxed, the call is
+  refused. This holds in every mode.
+- When its chain decides, and the call would run with no sandbox or prompt, the
+  next best wrapper rule peels.
 
-The refusal keeps that command from leaving its sandbox, and it holds in every
-mode. An allow rule that outranks the chain still decides. The chain ranks as it
-would had the rule passed.
+For example, take `[nice, ./mywatch]` and `[nice]` as wrapper rules, `[ls]` and
+`[nice, ./mywatch, ls]` as allow rules, and a sandboxed exact rule for
+`[./mywatch, ls, -l]`. `nice ./mywatch ls -l` runs under that sandbox. The bare
+allow only ties the failed chain, but the `[nice]` chain is longer than both.
+
+cg checks every failed rule that would have peeled had it passed, not only the
+best one.
+
+The same applies behind other wrapper rules. An outer allow that would have run
+the call in its sandbox still does, or the call is refused.
+
+One case is excepted. A passing wrapper rule that matches the same command and
+peels equal with the failed one, or ahead of it, peels in its place. "Ahead" is
+the order that picks the peel: the longer rule, then a path-form rule over a
+bare-name one, then a project rule over a global one. So two rules of equal rank
+that differ only in `permit_unsafe_envs` are not compared.
 
 cg does not ask what the file would do without the failed rule. So a wrapper rule
 that the failed one would have peeled ahead of, or a broader allow that does not
-outrank the chain, lifts nothing, even when it names the same sandbox. Fix the
+outrank the chain, lifts no refusal, even when it names the same sandbox. Fix the
 rule that `cg check` names.
 
 #### When the load rejects a rule

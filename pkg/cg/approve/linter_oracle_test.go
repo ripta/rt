@@ -40,14 +40,9 @@ func oracleFixtures() []matchTimeTest {
 // oracleSandboxCount is how many of them reach a sandbox in the passing form, which is where the
 // sandbox half of the property says anything.
 const (
-	oracleCaseCount    = 40
-	oracleSandboxCount = 27
+	oracleCaseCount    = 48
+	oracleSandboxCount = 32
 )
-
-// runsBare reports whether a verdict runs the command with no sandbox.
-func runsBare(v Verdict) bool {
-	return v.Decision == DecisionRun && v.Sandbox() == ""
-}
 
 // failedRules returns the indexes of the wrapper rules that fail their check at a layer the typed
 // command reaches through matching wrapper rules. A rule that only fails at some other offset is
@@ -128,15 +123,17 @@ func outcome(v Verdict) string {
 	return fmt.Sprintf("decision=%v sandbox=%q lost=%v envs=%v rule=%q", v.Decision, v.Sandbox(), v.SandboxLoss != nil, v.BadEnvs, rule)
 }
 
-// TestEvaluateFailedRuleOracle holds a failed wrapper rule to what would have happened had it passed,
-// one failed rule at a time.
+// TestEvaluateFailedRuleOracle holds a failed wrapper rule to the verdict it would have led to, one
+// failed rule at a time.
 //
-// A command the passing rule would have sandboxed is refused or runs under that sandbox. A command
-// the passing rule would not have run bare does not run bare. The verdict is otherwise a refusal or
-// the passing one. It may be the verdict with the rule deleted only when the passing rule reaches no
-// sandbox.
+// When the call's verdict with the failed rule passing runs under a sandbox or refuses, the real
+// verdict is a refusal or a run under that same sandbox. It may be the verdict with the rule deleted
+// only when the verdict with the rule passing runs with no sandbox or prompts. It is then a refusal,
+// the passing verdict, or the deleted one.
 //
-// A rule that its own text rejects cannot load, so it has no passing form and is left out.
+// A rule that its own text rejects cannot load, so it has no passing form and is left out. The
+// fixtures leave out the one excepted case, two rules that differ only in the environment names they
+// permit.
 func TestEvaluateFailedRuleOracle(t *testing.T) {
 	t.Parallel()
 
@@ -177,19 +174,17 @@ func TestEvaluateFailedRuleOracle(t *testing.T) {
 							return
 						}
 
+						if got.Decision == DecisionRefuse {
+							return
+						}
+
 						sandbox := reachedSandbox(with)
-						if sandbox != "" && got.Decision != DecisionRefuse &&
-							(got.Decision != DecisionRun || got.Sandbox() != sandbox) {
-							t.Errorf("present %s leaves sandbox %q, which the passing rule reaches: %s",
-								outcome(got), sandbox, outcome(with))
-						}
-
-						if !runsBare(with) && runsBare(got) {
-							t.Errorf("present %s runs bare, which the passing rule does not: %s", outcome(got), outcome(with))
-						}
-
-						if got.Decision != DecisionRefuse && outcome(got) != outcome(with) &&
-							(sandbox != "" || outcome(got) != outcome(without)) {
+						switch {
+						case sandbox != "" || with.Decision == DecisionRefuse:
+							if got.Decision != DecisionRun || sandbox == "" || got.Sandbox() != sandbox {
+								t.Errorf("present %s does not keep what the passing rule reaches: %s", outcome(got), outcome(with))
+							}
+						case outcome(got) != outcome(with) && outcome(got) != outcome(without):
 							t.Errorf("present %s, passing %s, deleted %s", outcome(got), outcome(with), outcome(without))
 						}
 					})
@@ -227,5 +222,58 @@ func TestExplainListsTheRefusedPeel(t *testing.T) {
 	faulted := func(m Match) bool { return m.IsChain() && describeRule(m.Wrappers[0]) == "wrapper [nice, ./mywatch]" }
 	if len(layers) == 0 || !slices.ContainsFunc(layers[0].Matches, faulted) {
 		t.Errorf("layers = %+v, want the refused peel listed at the head", layers)
+	}
+}
+
+// TestExplainListsTheOutrankedFailedChain catches Explain dropping a failed rule's chain when an
+// ordinary allow decides over it.
+func TestExplainListsTheOutrankedFailedChain(t *testing.T) {
+	t.Parallel()
+
+	test := matchTimeTest{
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "exact nice ./mywatch ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+	}
+
+	layers := test.ruleset(ModeEnforce, false).Explain(test.subject(), nil, test.resolve)
+	outranked := func(m Match) bool {
+		return m.IsChain() && describeRule(m.Wrappers[0]) == "wrapper [nice, ./mywatch]" && m.Level == 1
+	}
+	if len(layers) != 1 || !slices.ContainsFunc(layers[0].Matches, outranked) {
+		t.Errorf("layers = %+v, want the failed chain listed below the exact allow", layers)
+	}
+}
+
+// TestHeldLayerKeepsItsActualOutcome catches a layer with no failed rule of its own dropping its
+// actual outcome when an outcome behind an inner failed rule replaces it. The actual outcome is what
+// the passing form reaches when the inner layer's outcome is the passing one, so it still binds the
+// verdict and outer layers still settle on it.
+func TestHeldLayerKeepsItsActualOutcome(t *testing.T) {
+	t.Parallel()
+
+	wrapper := wrapperRule("nice")
+	boxed := Rule{Prefix: []string{"ls"}, kind: KindPrefix, Sandbox: "lint"}
+	sandboxed := Rule{Prefix: []string{"ls"}, kind: KindPrefix, Sandbox: "go"}
+
+	e := (&Ruleset{Mode: ModeEnforce}).newEvaluation(Subject{Argv: []string{"nice", "ls"}}, nil, nil)
+	l := e.layerAt(0)
+
+	failed := &failedRule{offset: 1, rule: &wrapper, cause: "the wrapper rule does not peel this command"}
+	inner := &settled{offset: 1, decision: DecisionRun, rule: &boxed, sandbox: "lint", failed: failed}
+	peel := &settled{wrappers: []*Rule{&wrapper}, inner: inner}
+	actual := &settled{decision: DecisionRun, step: StepAllow, rule: &boxed, sandbox: "lint", peel: peel}
+	behind := &settled{
+		decision: DecisionRun, step: StepAllow, rule: &sandboxed, sandbox: "go", peel: peel,
+		failed: failed,
+	}
+
+	got := e.holdTo(l, actual, nil, []*settled{behind})
+
+	if got.decision != DecisionRefuse {
+		t.Errorf("decision = %v, want refuse for two sandboxes at stake", got.decision)
+	}
+	if !slices.ContainsFunc(got.others, func(s *settled) bool { return s.decision == DecisionRun && s.rule == &boxed }) {
+		t.Errorf("others = %+v, want the actual outcome among them", got.others)
 	}
 }

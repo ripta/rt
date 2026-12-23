@@ -350,6 +350,101 @@ var matchTimeTests = []matchTimeTest{
 		links: map[string]string{"sudo": "/usr/bin/watch"},
 		want:  DecisionPrompt, wantSkips: []SkipReason{SkipContract},
 	},
+
+	{
+		name: "a sandboxed allow that outranks the passing chain decides though the failed chain reaches no sandbox",
+		rules: []string{
+			"wrapper nice ./mywatch", "wrapper nice", "ls", "exact ./mywatch ls -l", "sandboxed nice ./mywatch ls -l",
+		},
+		argv:  "nice ./mywatch ls -l",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "go", wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "a sandboxed allow that ties with the passing chain of an older rule decides",
+		rules: []string{
+			"v2wrapper nice ./mydirenv exec /foo", "wrapper nice", "ls", "exact ./mydirenv exec /foo ls -l",
+			"sandboxed nice ./mydirenv exec /foo ls -l",
+		},
+		argv:  "nice ./mydirenv exec /foo ls -l",
+		links: map[string]string{"./mydirenv": "/usr/bin/direnv"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name: "a refusal behind a failed rule keeps the sandbox of the allow tied with the refusing chain",
+		rules: []string{
+			"wrapper nice ./mywatch", "preload wrapper nice", "preload ./mywatch", "preload sandboxed /usr/bin/x make",
+			"wrapper x", "preload exact make",
+		},
+		argv:  "nice ./mywatch /usr/bin/x make",
+		env:   []string{"LD_PRELOAD"},
+		links: map[string]string{"./mywatch": "/usr/bin/watch", "/usr/bin/x": "/usr/bin/x"},
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "a refusal behind a failed rule stands though no sandbox is at stake",
+		rules: []string{
+			"wrapper nice ./mywatch", "preload wrapper nice", "preload ./mywatch", "wrapper x", "preload exact make",
+		},
+		argv:  "nice ./mywatch /usr/bin/x make",
+		env:   []string{"LD_PRELOAD"},
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		want:  DecisionRefuse, wantBadEnvs: []string{"LD_PRELOAD"}, wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "a failed inner rule does not let an outer chain outrank a sandboxed allow",
+		rules: []string{
+			"wrapper nohup", "wrapper nice ./mywatch", "wrapper nice", "ls", "exact ./mywatch ls -l",
+			"sandboxed nohup nice ./mywatch ls -l",
+		},
+		argv:  "nohup nice ./mywatch ls -l",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "go", wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "the rule-deleted outcome behind a failed inner rule does not bind an outer layer",
+		rules: []string{
+			"wrapper nohup", "wrapper nice ./mywatch", "wrapper nice", "ls", "boxedexact ./mywatch ls -l",
+			"sandboxed nohup nice ./mywatch ls -l",
+		},
+		argv:  "nohup nice ./mywatch ls -l",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "go", wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "a failed inner rule that would prompt leaves a sandboxed outer allow to decide",
+		rules: []string{
+			"wrapper nohup", "v2wrapper nice ./mydocker exec web", "wrapper nice", "./mydocker", "sandboxed nohup",
+		},
+		argv:  "nohup nice ./mydocker exec web make",
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name: "a passing wrapper chain outranks the bare allow that outranks the failed chain",
+		rules: []string{
+			"wrapper nice ./mywatch", "wrapper nice", "ls", "sandboxedexact ./mywatch ls -l", "nice ./mywatch ls",
+		},
+		argv:  "nice ./mywatch ls -l",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepPeel, wantSandbox: "go", wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name: "a tied sandbox behind a remote program leaves an env refusal alone when no rule failed",
+		rules: []string{
+			"foo wrapper docker exec web", "wrapper nice", "foo exact make", "foo sandboxed /usr/bin/nice make",
+		},
+		argv:  "docker exec web /usr/bin/nice make",
+		env:   []string{"FOO"},
+		links: map[string]string{"/usr/bin/nice": "/usr/bin/nice"},
+		want:  DecisionRefuse, wantStep: StepInner, wantBadEnvs: []string{"FOO"},
+	},
 }
 
 // environ is the caller's env override for the case.

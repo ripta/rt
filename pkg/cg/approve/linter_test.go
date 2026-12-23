@@ -320,6 +320,10 @@ func ruleFrom(spec string) Rule {
 		}
 
 		return r
+	case "foo":
+		return permitting(ruleFrom(strings.Join(fields[1:], " ")), "FOO")
+	case "preload":
+		return permitting(ruleFrom(strings.Join(fields[1:], " ")), "LD_PRELOAD")
 	case "wrapper":
 		return wrapperRule(fields[1:]...)
 	case "v2wrapper":
@@ -339,6 +343,8 @@ func ruleFrom(spec string) Rule {
 		return r
 	case "exact":
 		return Rule{Exact: fields[1:], kind: KindExact}
+	case "sandboxedexact":
+		return Rule{Exact: fields[1:], kind: KindExact, Sandbox: "go"}
 	case "boxedexact":
 		return Rule{Exact: fields[1:], kind: KindExact, Sandbox: "lint"}
 	}
