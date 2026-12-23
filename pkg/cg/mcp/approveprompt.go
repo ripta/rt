@@ -579,24 +579,27 @@ func yamlDoubleQuote(s string) string {
 	return b.String()
 }
 
-// taskNoticeLimit is how many characters of a form's header line Claude Code shows at 80 columns,
-// measured in v2.1.354: the line is cut after 73 characters and an ellipsis marks the cut. The notice
-// must fit in it, with the longest zone name the clock format prints, so the expiry time and its zone
-// are never the part that is cut.
+// taskNoticeLimit is how many characters of a form's line Claude Code shows at 80 columns, measured
+// in v2.1.354: the line is cut after 73 characters and an ellipsis marks the cut. The notice must fit
+// in it, with the longest zone name the clock format prints, so the expiry time and its zone are
+// never the part that is cut.
 const taskNoticeLimit = 73
 
-// taskNotice is the sentence that leads a task-backed form's header. It says Claude kept working
+// taskNotice is the sentence that ends a task-backed form's message. It says Claude kept working
 // since the request, and that the task expires 5 minutes after the last answer, and no earlier than
 // notBefore.
 //
-// It is short on purpose. The client shows one header line, cut at the dialog's width, and the
-// commands sit on the lines below it.
+// It is short on purpose, since the client cuts each line at the dialog's width.
 func taskNotice(notBefore time.Time) string {
 	return "Claude kept working. Expires 5m after last answer, not before " + notBefore.Format(deadlineClock)
 }
 
-// withTaskNotice returns the forms with the notice leading each message. The forms are copied, so the
-// round the gate keeps still holds the text of a form that has no deadline.
+// withTaskNotice returns the forms with the notice as the last line of each message. The forms are
+// copied, so the round the gate keeps still holds the text of a form that has no deadline.
+//
+// The notice comes last because Claude Code shows three message lines at 80 columns. The question
+// line names the working directory, and the user chose to see it over the notice. A one-command form
+// shows all three lines. On a form with more commands the notice is the line that falls out of view.
 func withTaskNotice(forms mcpsdk.InputRequestMap, notice string) map[string]*mcpsdk.ElicitParams {
 	out := make(map[string]*mcpsdk.ElicitParams, len(forms))
 
@@ -607,7 +610,7 @@ func withTaskNotice(forms mcpsdk.InputRequestMap, notice string) map[string]*mcp
 		}
 
 		c := *form
-		c.Message = notice + ". " + form.Message
+		c.Message = form.Message + "\n" + notice + "."
 
 		if c.Mode == "" {
 			c.Mode = "form"
