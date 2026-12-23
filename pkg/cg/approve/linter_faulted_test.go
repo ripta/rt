@@ -96,10 +96,7 @@ func TestEvaluateMatchTimeVersionCheck(t *testing.T) {
 
 	got := rs.Evaluate(subj, nil, stubResolver(links, &calls))
 
-	reasons := make([]SkipReason, len(got.Skipped))
-	for i, sk := range got.Skipped {
-		reasons[i] = sk.Reason
-	}
+	reasons := skipReasons(got)
 	if got.Decision != DecisionPrompt || !slices.Equal(reasons, []SkipReason{SkipVersion}) {
 		t.Errorf("decision = %v, skips = %v, want a prompt with a version skip", got.Decision, got.Skipped)
 	}

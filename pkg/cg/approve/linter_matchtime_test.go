@@ -1,0 +1,332 @@
+package approve
+
+import (
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/ripta/rt/pkg/cg/model"
+)
+
+func skipReasons(v Verdict) []SkipReason {
+	out := make([]SkipReason, len(v.Skipped))
+	for i, sk := range v.Skipped {
+		out[i] = sk.Reason
+	}
+
+	return out
+}
+
+// linkedAt is where a program token is found before its link is followed. A path is read against
+// the project root, and a bare name is found on a stand-in PATH.
+func linkedAt(token string) string {
+	if strings.ContainsRune(token, filepath.Separator) {
+		return filepath.Join("/proj", token)
+	}
+
+	return filepath.Join("/opt/bin", token)
+}
+
+type matchTimeTest struct {
+	name  string
+	rules []string
+	deny  []string
+	argv  string
+	env   []string
+	// links maps a program token to the file it is a symlink to. Its resolved form stays at the
+	// link, and its canonical form is the file.
+	links map[string]string
+	// modes are the modes the case holds in. An empty list means enforce.
+	modes []Mode
+
+	want     Decision
+	wantStep Step
+	// wantExact is set when an exact rule must be the one that decides.
+	wantExact   bool
+	wantSandbox string
+	wantLost    bool
+	wantBadEnvs []string
+	wantSkips   []SkipReason
+	// wantChain is the number of chain layers, or zero when not checked.
+	wantChain int
+}
+
+var bothModes = []Mode{ModeEnforce, ModeAllowAll}
+
+var matchTimeTests = []matchTimeTest{
+	{
+		name:  "the deny hoist still follows a rule faulted for its shape",
+		rules: []string{"wrapper mywatch"},
+		deny:  []string{"rm"},
+		argv:  "mywatch rm x",
+		links: map[string]string{"mywatch": "/usr/bin/watch"},
+		want:  DecisionRefuse, wantStep: StepDeny, wantSkips: []SkipReason{SkipContract}, wantChain: 2,
+	},
+	{
+		name:  "the deny hoist still follows a rule faulted for its version",
+		rules: []string{"v2wrapper mydocker exec web"},
+		deny:  []string{"rm"},
+		argv:  "mydocker exec web rm x",
+		links: map[string]string{"mydocker": "/usr/bin/docker"},
+		want:  DecisionRefuse, wantStep: StepDeny, wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name:  "a link to a listed program peels from a version 3 file",
+		rules: []string{"wrapper mydirenv exec /foo", "make"},
+		argv:  "mydirenv exec /foo make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
+		want:  DecisionRun, wantStep: StepPeel,
+	},
+	{
+		name:  "a link in the middle of a rule does not peel",
+		rules: []string{"wrapper nice ./mywatch", "ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		want:  DecisionPrompt, wantSkips: []SkipReason{SkipContract},
+	},
+
+	{
+		name:  "a link to docker in the middle of a rule peels",
+		rules: []string{"wrapper nice ./mydocker exec web", "make"},
+		argv:  "nice ./mydocker exec web make",
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		want:  DecisionRun, wantStep: StepPeel,
+	},
+	{
+		name:  "a link to docker in the middle of a rule takes the env guard",
+		rules: []string{"wrapper nice ./mydocker exec web", "make"},
+		argv:  "nice ./mydocker exec web make",
+		env:   []string{"FOO"},
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		want:  DecisionRefuse, wantBadEnvs: []string{"FOO"},
+	},
+	{
+		name:  "a link to docker in the middle of a rule takes the sandbox guard",
+		rules: []string{"wrapper nice ./mydocker exec web", "sandboxed make"},
+		argv:  "nice ./mydocker exec web make",
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true,
+	},
+
+	{
+		name:  "a version 2 rule on a mid-rule link does not peel",
+		rules: []string{"v2wrapper nice ./mydocker exec web", "make"},
+		argv:  "nice ./mydocker exec web make",
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		want:  DecisionPrompt, wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name:  "a version 2 rule on a mid-rule link refuses a sandboxed command",
+		rules: []string{"v2wrapper nice ./mydocker exec web", "sandboxed make"},
+		argv:  "nice ./mydocker exec web make",
+		links: map[string]string{"./mydocker": "/usr/bin/docker"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipVersion},
+	},
+
+	{
+		name:  "a faulted rule alone refuses a sandboxed command",
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name:  "a faulted rule refuses beside a broader allow",
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "nice"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		want:  DecisionRefuse, wantLost: true,
+	},
+	{
+		name:  "the refusal carries up from an inner layer",
+		rules: []string{"wrapper nice", "wrapper ./mywatch", "sandboxed ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRefuse, wantLost: true, wantSkips: []SkipReason{SkipContract},
+	},
+
+	{
+		name:  "an exact allow outranks a faulted chain and runs with no sandbox of its own",
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "exact nice ./mywatch ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantExact: true,
+	},
+	{
+		name:  "an exact allow outranks a faulted chain and runs under its own sandbox",
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "boxedexact nice ./mywatch ls"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantStep: StepAllow, wantExact: true, wantSandbox: "lint",
+	},
+
+	{
+		name: "a faulted rule yields to a longer sound rule that keeps the sandbox",
+		rules: []string{
+			"wrapper mydirenv exec /foo nice", "wrapper nice", "sandboxed make", "v2wrapper mydirenv exec /foo",
+		},
+		argv:  "mydirenv exec /foo nice make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
+		modes: bothModes,
+		want:  DecisionRun, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name:  "a faulted rule yields to an identical sound rule that keeps the sandbox",
+		rules: []string{"wrapper mydirenv exec /foo", "v2wrapper mydirenv exec /foo", "sandboxed make"},
+		argv:  "mydirenv exec /foo make",
+		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
+		modes: bothModes,
+		want:  DecisionRun, wantSandbox: "go", wantSkips: []SkipReason{SkipVersion},
+	},
+	{
+		name:  "a faulted rule yields to a broader allow that names another sandbox",
+		rules: []string{"wrapper nice ./mywatch", "sandboxed ls", "boxed nice"},
+		argv:  "nice ./mywatch ls",
+		links: map[string]string{"./mywatch": "/usr/bin/watch"},
+		modes: bothModes,
+		want:  DecisionRun, wantSandbox: "lint", wantSkips: []SkipReason{SkipContract},
+	},
+
+	{
+		name:  "npx keeps its entry though its file has another name",
+		rules: []string{"wrapper npx", "make"},
+		argv:  "npx make",
+		links: map[string]string{"npx": "/opt/lib/npm/bin/npx-cli.js"},
+		want:  DecisionPrompt, wantSkips: []SkipReason{SkipContract},
+	},
+	{
+		name:  "npx keeps its env guard though its file has another name",
+		rules: []string{"wrapper npx --package=p", "make"},
+		argv:  "npx --package=p make",
+		env:   []string{"FOO"},
+		links: map[string]string{"npx": "/opt/lib/npm/bin/npx-cli.js"},
+		want:  DecisionRefuse, wantBadEnvs: []string{"FOO"},
+	},
+	{
+		name:  "the invoked name picks the entry when both names are listed",
+		rules: []string{"wrapper docker exec web", "make"},
+		argv:  "docker exec web make",
+		links: map[string]string{"docker": "/opt/bin/mise"},
+		want:  DecisionRun, wantStep: StepPeel,
+	},
+	{
+		name:  "the guards apply for a listed canonical name under a listed invoked one",
+		rules: []string{"wrapper watch -x", "sandboxed make"},
+		argv:  "watch -x make",
+		links: map[string]string{"watch": "/usr/bin/docker"},
+		want:  DecisionRefuse, wantLost: true,
+	},
+	{
+		name:  "the canonical name is read when no entry of the invoked name fits",
+		rules: []string{"wrapper sudo", "ls"},
+		argv:  "sudo ls",
+		links: map[string]string{"sudo": "/usr/bin/watch"},
+		want:  DecisionPrompt, wantSkips: []SkipReason{SkipContract},
+	},
+}
+
+func (test *matchTimeTest) ruleset(mode Mode, reverse bool) *Ruleset {
+	rs := &Ruleset{Mode: mode}
+	for _, spec := range test.rules {
+		rs.Allow = append(rs.Allow, ruleFrom(spec))
+	}
+	for _, spec := range test.deny {
+		rs.Deny = append(rs.Deny, ruleFrom(spec))
+	}
+	if reverse {
+		slices.Reverse(rs.Allow)
+	}
+	for i := range rs.Allow {
+		compileMatch(&rs.Allow[i], "/proj")
+	}
+	for i := range rs.Deny {
+		compileMatch(&rs.Deny[i], "/proj")
+	}
+
+	return rs
+}
+
+func (test *matchTimeTest) resolve(argv []string) *model.Resolution {
+	res := &model.Resolution{Argv: argv}
+	if target, ok := test.links[argv[0]]; ok {
+		res.Resolved, res.Canonical = linkedAt(argv[0]), target
+	}
+
+	return res
+}
+
+func (test *matchTimeTest) subject() Subject {
+	argv := strings.Fields(test.argv)
+	subj := identitySubject(argv)
+	if target, ok := test.links[argv[0]]; ok {
+		subj.Canonical = append([]string{target}, argv[1:]...)
+		subj.Resolved = append([]string{linkedAt(argv[0])}, argv[1:]...)
+	}
+
+	return subj
+}
+
+// TestEvaluateMatchTimeCheck catches a rule judged by the text it spells and not by the programs a
+// command runs, and a rule that stops peeling taking a sandbox or a deny with it.
+func TestEvaluateMatchTimeCheck(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range matchTimeTests {
+		modes := test.modes
+		if len(modes) == 0 {
+			modes = []Mode{ModeEnforce}
+		}
+
+		for _, mode := range modes {
+			for _, reverse := range []bool{false, true} {
+				name := test.name + " " + string(mode)
+				if reverse {
+					name += " reversed"
+				}
+
+				t.Run(name, func(t *testing.T) {
+					t.Parallel()
+
+					env := map[string]string{}
+					for _, v := range test.env {
+						env[v] = "x"
+					}
+
+					got := test.ruleset(mode, reverse).Evaluate(test.subject(), env, test.resolve)
+
+					if got.Decision != test.want {
+						t.Fatalf("decision = %v, want %v (skips %v)", got.Decision, test.want, got.Skipped)
+					}
+					if test.wantStep != StepNone && got.Step != test.wantStep {
+						t.Errorf("step = %v, want %v", got.Step, test.wantStep)
+					}
+					if test.wantExact && (got.Rule == nil || got.Rule.Kind() != KindExact) {
+						t.Errorf("rule = %+v, want the exact rule", got.Rule)
+					}
+					if got.Sandbox() != test.wantSandbox {
+						t.Errorf("sandbox = %q, want %q", got.Sandbox(), test.wantSandbox)
+					}
+					if (got.SandboxLoss != nil) != test.wantLost {
+						t.Errorf("sandbox loss = %+v, want lost %v", got.SandboxLoss, test.wantLost)
+					}
+					if !slices.Equal(got.BadEnvs, test.wantBadEnvs) {
+						t.Errorf("bad envs = %v, want %v", got.BadEnvs, test.wantBadEnvs)
+					}
+					if test.wantSkips != nil && !slices.Equal(skipReasons(got), test.wantSkips) {
+						t.Errorf("skips = %v, want reasons %v", got.Skipped, test.wantSkips)
+					}
+					if test.wantChain > 0 && len(got.Chain) != test.wantChain {
+						t.Errorf("chain length = %d, want %d", len(got.Chain), test.wantChain)
+					}
+				})
+			}
+		}
+	}
+}

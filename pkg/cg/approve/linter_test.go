@@ -147,6 +147,19 @@ var shapeTests = []shapeTest{
 	{rule: "nice -n 19"},
 	{rule: "/usr/bin/nice"},
 	{rule: "/opt/homebrew/bin/direnv exec", rejected: true},
+
+	{rule: "direnv", rejected: true},
+	{rule: "docker", rejected: true},
+	{rule: "docker compose", rejected: true},
+	{rule: "docker container", rejected: true},
+	{rule: "npm", rejected: true},
+	{rule: "nix", rejected: true},
+	{rule: "direnv exec /foo docker", rejected: true},
+	{rule: "watch -x npm", rejected: true},
+	{rule: "nice docker"},
+	{rule: "sudo -g docker exec web"},
+	{rule: "nix-shell"},
+	{rule: "flock"},
 }
 
 func TestLintWrapperShapes(t *testing.T) {
@@ -157,7 +170,7 @@ func TestLintWrapperShapes(t *testing.T) {
 			t.Parallel()
 
 			tokens := strings.Fields(test.rule)
-			why := lintWrapper(tokens, ruleNames(tokens), false)
+			why := lintWrapper(tokens, ruleNames(tokens))
 			if (why != "") != test.rejected {
 				t.Errorf("lintWrapper(%v) = %q, want rejected %v", tokens, why, test.rejected)
 			}
@@ -242,6 +255,17 @@ var loadRuleTests = []loadRuleTest{
 		file: "version: 3\nallow:\n  - wrapper: [ssh]\n  - wrapper: [pipenv, run]\n",
 		want: []string{"ssh runs its command through a shell on another host", "Pipfile script"},
 	},
+	{
+		name: "a strict prefix of an entry names the shape",
+		file: "version: 3\nallow:\n  - wrapper: [direnv]\n",
+		want: []string{"wrapper [direnv]", "partway through", "[direnv, exec, DIR]"},
+	},
+	{
+		name: "a strict prefix after a complete shape",
+		file: "version: 3\nallow:\n  - wrapper: [direnv, exec, /foo, docker]\n",
+		want: []string{"partway through", "docker exec"},
+	},
+	{name: "a program in the middle of a rule needs no whole entry", file: "version: 3\nallow:\n  - wrapper: [nice, docker]\n"},
 }
 
 func TestLoadLintsWrapperRules(t *testing.T) {
@@ -278,8 +302,9 @@ func TestLoadLintsWrapperRules(t *testing.T) {
 	}
 }
 
-// ruleFrom builds a rule from space separated tokens. A leading "wrapper", "v2wrapper", or
-// "sandboxed" says what kind it is, and any other rule is a prefix allow.
+// ruleFrom builds a rule from space separated tokens. A leading "wrapper", "v2wrapper",
+// "sandboxed", "boxed", "exact", or "boxedexact" says what kind it is, and any other rule is a prefix
+// allow. The two boxed kinds name another sandbox than "sandboxed" does.
 func ruleFrom(spec string) Rule {
 	fields := strings.Fields(spec)
 	switch fields[0] {
@@ -295,6 +320,15 @@ func ruleFrom(spec string) Rule {
 		r.Sandbox = "go"
 
 		return r
+	case "boxed":
+		r := prefixRule(fields[1:]...)
+		r.Sandbox = "lint"
+
+		return r
+	case "exact":
+		return Rule{Exact: fields[1:], kind: KindExact}
+	case "boxedexact":
+		return Rule{Exact: fields[1:], kind: KindExact, Sandbox: "lint"}
 	}
 
 	return prefixRule(fields...)
@@ -316,6 +350,8 @@ type chainTest struct {
 	wantLost bool
 	// wantChain is the number of chain layers, or zero when not checked.
 	wantChain int
+	// wantSkips are the reasons rules did not peel, so a rule that merely failed to match fails.
+	wantSkips []SkipReason
 }
 
 var chainTests = []chainTest{
@@ -338,24 +374,20 @@ var chainTests = []chainTest{
 		want:  DecisionRun, wantChain: 2,
 	},
 	{
-		name:  "a strict prefix of an entry does not peel",
-		rules: []string{"wrapper direnv", "make"},
-		argv:  "direnv exec /foo/bar make test",
-		want:  DecisionPrompt,
+		name:      "a link to a listed program does not peel under a partial rule",
+		rules:     []string{"wrapper mydirenv exec", "make"},
+		argv:      "mydirenv exec /foo/bar make test",
+		links:     map[string]string{"mydirenv": "/usr/bin/direnv"},
+		want:      DecisionPrompt,
+		wantSkips: []SkipReason{SkipContract},
 	},
 	{
-		name:  "a link to a listed program does not peel under a partial rule",
-		rules: []string{"wrapper mydirenv exec", "make"},
-		argv:  "mydirenv exec /foo/bar make test",
-		links: map[string]string{"mydirenv": "/usr/bin/direnv"},
-		want:  DecisionPrompt,
-	},
-	{
-		name:  "a link in the tail does not peel",
-		rules: []string{"wrapper direnv exec /foo ./mywatch", "make"},
-		argv:  "direnv exec /foo ./mywatch make",
-		links: map[string]string{"./mywatch": "/usr/bin/watch"},
-		want:  DecisionPrompt,
+		name:      "a link in the tail does not peel",
+		rules:     []string{"wrapper direnv exec /foo ./mywatch", "make"},
+		argv:      "direnv exec /foo ./mywatch make",
+		links:     map[string]string{"./mywatch": "/usr/bin/watch"},
+		want:      DecisionPrompt,
+		wantSkips: []SkipReason{SkipContract},
 	},
 	{
 		name:  "a shorter passing rule peels past a longer failing one",
@@ -363,6 +395,7 @@ var chainTests = []chainTest{
 		argv:  "nice mywatch make",
 		links: map[string]string{"mywatch": "/usr/bin/watch"},
 		want:  DecisionRun, wantChain: 2,
+		wantSkips: []SkipReason{SkipContract},
 	},
 
 	{
@@ -564,6 +597,9 @@ func TestEvaluateLintedChains(t *testing.T) {
 			if test.wantLost && RuleSection(got) != "allow" {
 				t.Errorf("section = %q, want allow", RuleSection(got))
 			}
+			if test.wantSkips != nil && !slices.Equal(skipReasons(got), test.wantSkips) {
+				t.Errorf("skips = %v, want reasons %v", got.Skipped, test.wantSkips)
+			}
 			if test.wantChain > 0 && len(got.Chain) != test.wantChain {
 				t.Errorf("chain length = %d, want %d", len(got.Chain), test.wantChain)
 			}
@@ -595,6 +631,10 @@ var addGuardedTests = []addGuardedTest{
 	},
 	{
 		name: "a rejected shape is refused", layer: ProjectLayerLabel, tokens: "direnv exec",
+		wantErr: "[direnv, exec, DIR]",
+	},
+	{
+		name: "a strict prefix of an entry is refused", layer: ProjectLayerLabel, tokens: "direnv",
 		wantErr: "[direnv, exec, DIR]",
 	},
 }

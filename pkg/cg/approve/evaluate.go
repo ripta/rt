@@ -773,16 +773,34 @@ func rankedRules(rules []*Rule) []ranked {
 	return out
 }
 
-// layerPeel settles the peel of a layer, or returns nil when it takes none.
+// layerPeel settles the peel of a layer, or returns nil when it takes none. Explain reads the same
+// peel the verdict ranks.
 //
-// A faulted rule that reaches a sandboxed command refuses the layer, even beside a sound rule, since
-// the sound one peels to a different command that does not carry that sandbox. Otherwise the allow
-// tier's choice among the sound rules peels.
+// A faulted rule that reaches a sandboxed command refuses the layer, since that command may otherwise
+// run bare. It does not when the layer, settled without the faulted rule, runs the call under a sandbox
+// its own deciding rules name. The faulted rule then contributes nothing, and the sound peel stands.
 func (e *evaluation) layerPeel(l *layer, strict bool) *settled {
-	if refused := e.faultedPeel(l, strict); refused != nil {
-		return refused
+	refused := e.faultedPeel(l, strict)
+	if refused == nil {
+		return e.soundPeel(l, strict)
 	}
 
+	sound := e.soundPeel(l, strict)
+	if e.rankLayer(l, strict, sound).runsSandboxed() {
+		return sound
+	}
+
+	return refused
+}
+
+// runsSandboxed reports whether the layer runs, under a sandbox its deciding rules name.
+func (s *settled) runsSandboxed() bool {
+	return s.decision == DecisionRun && s.rule.Sandbox != ""
+}
+
+// soundPeel settles the allow tier's choice among the wrapper rules with no fault, or returns nil
+// when there is none.
+func (e *evaluation) soundPeel(l *layer, strict bool) *settled {
 	wrappers, n := l.allowPeel()
 	if len(wrappers) == 0 {
 		return nil
@@ -803,9 +821,9 @@ func (e *evaluation) layerPeel(l *layer, strict bool) *settled {
 	return s
 }
 
-// faultedPeel refuses a layer where a faulted wrapper rule reaches a sandboxed command. The rule's
-// peel is how that command got its sandbox, so dropping the rule alone would run it bare. It returns
-// nil when no faulted rule reaches one.
+// faultedPeel builds the refusal for a layer where a faulted wrapper rule reaches a sandboxed
+// command. The rule's peel is how that command got its sandbox, so dropping the rule alone could run
+// it bare. It returns nil when no faulted rule reaches one. layerPeel decides whether to use it.
 func (e *evaluation) faultedPeel(l *layer, strict bool) *settled {
 	var best wrapperMatch
 	var bestInner *settled
@@ -887,7 +905,11 @@ func decidingAllows(matched []*Rule, peel *settled) (tied []*Rule, chainIn bool)
 }
 
 func (e *evaluation) settleLayer(l *layer, strict bool) *settled {
-	peel := e.layerPeel(l, strict)
+	return e.rankLayer(l, strict, e.layerPeel(l, strict))
+}
+
+// rankLayer settles a layer from its peel, which may be nil, and its matching allows and restricts.
+func (e *evaluation) rankLayer(l *layer, strict bool, peel *settled) *settled {
 	tied, chainIn := decidingAllows(matching(e.rs.Allow, l), peel)
 
 	switch {

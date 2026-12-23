@@ -54,34 +54,6 @@ func TestGateRefusesAWrapperThatLosesTheSandbox(t *testing.T) {
 	}
 }
 
-// TestGateBlindlyAllowKeepsTheSandboxOfAFaultedRule catches --blindly-allow running a sandboxed
-// command bare because a shorter wrapper rule passes beside the faulted one.
-func TestGateBlindlyAllowKeepsTheSandboxOfAFaultedRule(t *testing.T) {
-	f := newSandboxFixture(t)
-	f.Probe = fakeProbe(model.SandboxApplies, "")
-	f.write("p.sb", "(version 1)\n", 0o644)
-
-	watch := f.write(filepath.Join(f.Scripts, "watch"), "#!/bin/sh\n", 0o755)
-	if err := os.Symlink(watch, filepath.Join(f.Root, "mywatch")); err != nil {
-		t.Fatal(err)
-	}
-
-	g := f.load("version: 3\nsandboxes:\n  go:\n    seatbelt: {profile: p.sb, already_sandboxed: run}\n"+
-		"allow:\n  - wrapper: [nice]\n  - wrapper: [nice, ./mywatch]\n  - prefix: [ls]\n    sandbox: go\n", true)
-
-	argv := []string{"nice", "./mywatch", "ls"}
-	resolved, _ := model.ResolveCommand(argv, f.Root)
-	_, err := g.checkOffering(approvalCall{
-		Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved},
-		Cwd: f.Root, CanPrompt: true,
-	}, nil)
-
-	var refusal *gateRefusal
-	if !errors.As(err, &refusal) || refusal.reason != reasonSandbox {
-		t.Fatalf("err = %v, want a sandbox refusal", err)
-	}
-}
-
 // TestGateEnvRefusalSaysWhyAChainIsStrict catches an env refusal of an ordinary name that gives the
 // caller no reason an ordinary name needs a permit.
 func TestGateEnvRefusalSaysWhyAChainIsStrict(t *testing.T) {
@@ -96,5 +68,56 @@ func TestGateEnvRefusalSaysWhyAChainIsStrict(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "guarded program") {
 		t.Errorf("error %q does not say why the name needs a permit", err)
+	}
+}
+
+type faultedGateTest struct {
+	name  string
+	rules string
+}
+
+var faultedGateTests = []faultedGateTest{
+	{name: "the faulted rule alone", rules: "  - wrapper: [nice, ./mywatch]\n"},
+	{name: "beside a shorter rule that passes", rules: "  - wrapper: [nice]\n  - wrapper: [nice, ./mywatch]\n"},
+	{name: "a faulted inner layer", rules: "  - wrapper: [nice]\n  - wrapper: [./mywatch]\n"},
+}
+
+// TestGateRefusesAFaultedRuleOverASandboxedCommand catches the gate running a sandboxed command bare
+// because its wrapper rule stopped peeling, at the outer layer or at an inner one, or because a
+// shorter rule passes beside the faulted one.
+func TestGateRefusesAFaultedRuleOverASandboxedCommand(t *testing.T) {
+	for _, test := range faultedGateTests {
+		for _, blindly := range []bool{false, true} {
+			name := test.name
+			if blindly {
+				name += " under --blindly-allow"
+			}
+
+			t.Run(name, func(t *testing.T) {
+				f := newSandboxFixture(t)
+				f.Probe = fakeProbe(model.SandboxApplies, "")
+				f.write("p.sb", "(version 1)\n", 0o644)
+
+				watch := f.write(filepath.Join(f.Scripts, "watch"), "#!/bin/sh\n", 0o755)
+				if err := os.Symlink(watch, filepath.Join(f.Root, "mywatch")); err != nil {
+					t.Fatal(err)
+				}
+
+				g := f.load("version: 3\nsandboxes:\n  go:\n    seatbelt: {profile: p.sb, already_sandboxed: run}\n"+
+					"allow:\n"+test.rules+"  - prefix: [ls]\n    sandbox: go\n", blindly)
+
+				argv := []string{"nice", "./mywatch", "ls"}
+				resolved, _ := model.ResolveCommand(argv, f.Root)
+				_, err := g.checkOffering(approvalCall{
+					Tool: "cg_run", Argvs: [][]string{argv}, Resolutions: []*model.Resolution{resolved},
+					Cwd: f.Root, CanPrompt: true,
+				}, nil)
+
+				var refusal *gateRefusal
+				if !errors.As(err, &refusal) || refusal.reason != reasonSandbox {
+					t.Fatalf("err = %v, want a sandbox refusal", err)
+				}
+			})
+		}
 	}
 }

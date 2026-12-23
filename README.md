@@ -1144,10 +1144,14 @@ cg carries a built-in list of such programs: `watch`, `ssh`, `su`, `script`,
 deny. A wrapper rule on one of them peels only when its own tokens pin a
 spelling that runs the arguments as a command, such as `[direnv, exec, DIR]`.
 A rule with a rejected shape fails the load, and the error says what shape, if
-any, is accepted. A rule that stops partway through an entry, such as
-`[docker]` or `[npm]`, loads but never peels, and `cg check` says why. A rule
-that runs a listed program, other than a flag form such as `sudo -s`, needs a
-`version: 3` file. An `exact` rule on the same program still works.
+any, is accepted. A rule that stops partway through an entry at its head, or
+after a complete shape, fails the load too, since the command would supply the
+rest. Examples are `[docker]` and `[direnv, exec, DIR, npm]`. In the middle of
+a rule only a whole entry counts, so `[nice, docker]` loads. A rule that names
+a symlink to a listed program loads, since a load cannot see the link. It is
+judged when a command matches, and `cg check` says why when it does not peel.
+A rule that runs a listed program, other than a flag form such as `sudo -s`,
+needs a `version: 3` file. An `exact` rule on the same program still works.
 
 The list is a backstop. It reads the words of the rule, so it misses combined flags
 such as `sudo -Es` and flags in the middle such as `sudo -u bob -s`. It misses

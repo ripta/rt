@@ -602,7 +602,7 @@ func validateAuthored(rule *Rule, section Section) error {
 	}
 
 	if rule.kind == KindWrapper {
-		if why := lintWrapper(tokensOf(rule), ruleNames(tokensOf(rule)), false); why != "" {
+		if why := lintWrapper(tokensOf(rule), ruleNames(tokensOf(rule))); why != "" {
 			return fmt.Errorf("the rule %w: %s", ErrWrapperRejected, why)
 		}
 	}

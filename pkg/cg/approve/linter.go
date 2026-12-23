@@ -402,8 +402,9 @@ func entryAt(tokens []string, i int, names programNames) (entryMatch, bool) {
 //
 // An entry is read at every position, so a listed program behind another wrapper is judged too. A
 // rule that stops part way through an entry, such as [docker], would let the rest of the entry come
-// from the command. strictPrefix rejects that at the head of the rule and after a complete shape.
-func lintWrapper(tokens []string, names []programNames, strictPrefix bool) string {
+// from the command. That is rejected at the head of the rule and after a complete shape. In the
+// middle of a rule only a whole entry counts, so [sudo, -g, docker] is not judged.
+func lintWrapper(tokens []string, names []programNames) string {
 	boundary, afterShape := true, false
 
 	for i := 0; i < len(tokens); {
@@ -439,8 +440,9 @@ func lintWrapper(tokens []string, names []programNames, strictPrefix bool) strin
 			i = m.end + n
 			boundary, afterShape = true, true
 
-		case ok && boundary && strictPrefix:
-			return reject()
+		case ok && boundary:
+			return fmt.Sprintf("the rule stops partway through an entry such as %s, so the command would supply "+
+				"the rest. %s", m.entry.name(), reject())
 
 		default:
 			boundary, afterShape = false, false
@@ -483,7 +485,7 @@ func lintLoadedRule(rule *Rule, version int, line int) error {
 	label := describeRule(rule)
 
 	var errs []error
-	if why := lintWrapper(tokens, names, false); why != "" {
+	if why := lintWrapper(tokens, names); why != "" {
 		by := ""
 		if strings.ContainsRune(tokens[0], filepath.Separator) {
 			by = " A path is judged by the name of its file."
@@ -509,7 +511,7 @@ type wrapperFault struct {
 func judgePeel(rule *Rule, argv []string, names []programNames) (wrapperFault, bool) {
 	tokens := argv[:len(names)]
 
-	if why := lintWrapper(tokens, names, true); why != "" {
+	if why := lintWrapper(tokens, names); why != "" {
 		return wrapperFault{reason: SkipContract, detail: why}, true
 	}
 
