@@ -691,7 +691,12 @@ func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sa
 		return v, plan, err
 	}
 	if len(v.BadEnvs) > 0 {
-		return v, sandboxPlan{}, refuse(reasonUnsafeEnv, call, envRefusalError(call.Tool, v, call.Env, p.projectPath, g.rulesHelp()), i)
+		err := envRefusalError(call.Tool, v, call.Env, p.projectPath, g.rulesHelp())
+		if v.StrictEnv {
+			err = fmt.Errorf("%w; every variable needs a permit here, since %s", err, v.StrictWhy)
+		}
+
+		return v, sandboxPlan{}, refuse(reasonUnsafeEnv, call, err, i)
 	}
 
 	return v, sandboxPlan{}, refuse(refusalReasonOf(v), call, refusalError(call.Tool, v), i)
@@ -701,6 +706,8 @@ func (g *gate) evaluate(p policy, call approvalCall, i int) (approve.Verdict, sa
 // disagree are a tie. Several agreeing deny or restrict rules are not.
 func refusalReasonOf(v approve.Verdict) refusalReason {
 	switch {
+	case v.SandboxLoss != nil:
+		return reasonSandbox
 	case refusalStep(v) == approve.StepTieRefusal:
 		return reasonTie
 	case v.Restricted:
@@ -717,6 +724,12 @@ func refusalReasonOf(v approve.Verdict) refusalReason {
 // of them with its message. A refusal from equally specific allow rules that disagree names
 // those rules.
 func refusalError(tool string, v approve.Verdict) error {
+	if loss := v.SandboxLoss; loss != nil {
+		return fmt.Errorf("%s refused: %s runs under sandbox %q, which would not reach it through %s: %s; "+
+			"run it without the wrapper to run it in the sandbox",
+			tool, refusedName(v), loss.Sandbox, ruleLabel("allow", loss.Wrapper), loss.Cause)
+	}
+
 	if refusalStep(v) == approve.StepTieRefusal {
 		return fmt.Errorf("%s refused: %s matches equally specific allow rules that disagree: %s",
 			tool, refusedName(v), layeredRuleLabels("allow", v.Deciding))
@@ -815,7 +828,7 @@ func envRefusalError(tool string, v approve.Verdict, env map[string]string, proj
 		var lacking []string
 
 		for _, rule := range v.Deciding {
-			if len(rule.DisallowedEnvs(env)) > 0 {
+			if len(v.Disallowed(rule, env)) > 0 {
 				lacking = append(lacking, layeredRuleLabel("allow", rule))
 			}
 		}

@@ -34,6 +34,11 @@ func NewTestJudge(invocation string) approve.TestJudge {
 		v := d.Verdicts[len(d.Verdicts)-1]
 		out := approve.TestJudgement{Decision: v.Decision, Sandbox: v.Sandbox(), Rule: v.Rule}
 
+		if loss := v.SandboxLoss; loss != nil {
+			out.Lost = fmt.Sprintf("the refusal only keeps the command from running outside sandbox %q, so it is not "+
+				"the refusal a test expects", loss.Sandbox)
+		}
+
 		var refusal *sandboxRefusal
 		if errors.As(d.Err, &refusal) {
 			out.Block, out.Detail = refusal.kind, refusal.msg

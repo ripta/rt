@@ -1036,6 +1036,44 @@ several `deny` or `restrict` rules match, a refusal names the deciding set of th
 its message, in rule-text order. A refusal behind wrappers names the outermost layer that
 has a matching deny.
 
+### Environment overrides
+
+The caller of `cg_run` sets `env`. Some names can inject code into an allowed
+program, or redirect what it runs. A command that sets one is refused unless every
+deciding rule permits the name through `permit_unsafe_envs`. In a wrapper chain
+that is every rule in the chain. A command with no matching rule has no permit, so
+it is refused and never prompted.
+
+The dangerous names are `DYLD_INSERT_LIBRARIES`, `DYLD_LIBRARY_PATH`,
+`DYLD_FRAMEWORK_PATH`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `LD_AUDIT`, `GCONV_PATH`,
+`PATH`, `PYTHONPATH`, `NODE_OPTIONS`, `PERL5LIB`, `RUBYOPT`, `DIRENV_DIFF`,
+`DIRENV_CONFIG`, `DIRENV_BASH`, `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `HOME`, and
+`BASH_ENV`.
+
+A command headed by a guarded program is stricter. Every `env` name needs that
+permit, whichever kind of rule decides it: `exact`, `prefix`, `glob`, `regex`, or
+`wrapper`. The same holds for a chain that peels through a guarded program. An
+ordinary rule that ties with such a chain needs the permit too. See "Guarded
+programs" under "Wrapper rules".
+
+Under `mode: allow-all` and `--blindly-allow`, `env` is not checked.
+
+### Rules file version
+
+A rules file declares `version: 1`, `2`, or `3`.
+
+- Version 2 adds sandboxes, and rejects unknown keys.
+- Version 3 keeps every version 2 check. A wrapper rule that names a guarded
+  program needs it.
+
+A cg that does not know a version fails to load the file, so its server does not
+start. An older cg does that with a `version: 3` file. A rule that names a symlink
+to a guarded program loads from a lower version, since a load cannot see the link.
+It peels only from a `version: 3` file.
+
+A file that `cg rule add` creates for a wrapper rule on a guarded program declares
+`version: 3`. It never raises the version of an existing file.
+
 ### Home-relative paths
 
 A first token that starts with `~` is a home-relative path. It is a third shape
@@ -1101,7 +1139,8 @@ any layer refuses the call, whatever the allow rules say.
 `wrapper` is valid only under `allow`. It matches tokens the way `prefix` does,
 and at least one token must follow them. A bare `nice -n 19` is not matched, so
 allow it with an `exact` rule if you want it. Of several wrapper rules that
-match, the longest one peels. At equal length a path-form rule peels over a
+match, the longest one peels, among those that pass the checks under "When a
+command matches" below. At equal length a path-form rule peels over a
 bare-name one, and then a project rule over a global one. Wrapper rules that are
 still equal must each permit an `env` override.
 
@@ -1136,19 +1175,8 @@ that promise:
   command, or loads its environment from files the agent can write. Examples
   are `docker exec`, `chroot`, `npx`, and `direnv exec`.
 
-cg carries a built-in list of such programs: `watch`, `ssh`, `su`, `script`,
-`sudo -s`, `sudo -i`, `flock -c`, `tmux new-session`, `nix-shell --run`,
-`parallel`, `entr -s`, `xterm -e`, `docker exec`, `docker run`, `podman run`,
-`kubectl exec`, `chroot`, `nsenter`, `npx`, `npm exec`, `direnv exec`,
-`mise exec`, `pipenv run`, `nix develop`, and shells outside the default
-deny. A wrapper rule never peels a command headed by one of them. The rule
-still loads, and `cg lint` warns that it has no effect. An `exact` rule on the
-same program still works.
-
-The list is a backstop. It matches leading tokens, so it misses combined flags
-such as `sudo -Es` and flags in the middle such as `sudo -u bob -s`. It misses
-unlisted programs too. Tools that load environment variables from project files
-are a residual class, and the list names only the ones above.
+cg carries a built-in list of such programs. See "Programs with a required shape"
+below.
 
 An inner command that starts with `-` does not peel. A wrapper that reads
 `nice -n 19 -- make test` as flags and a command disagrees with cg about where
@@ -1171,8 +1199,10 @@ an ordinary allow.
 
 An `env` override that sets a dangerous variable such as `PATH` needs a
 `permit_unsafe_envs` entry on every rule in the chain, the wrapper rules and the
-rule that allows the inner command. When every layer permits `PATH` and a bare
-name decides the inner command, the caller's `PATH` chooses the inner binary.
+rule that allows the inner command. For a command that runs a guarded program,
+every `env` name needs that entry. See "Environment overrides". When every layer
+permits `PATH` and a bare name decides the inner command, the caller's `PATH`
+chooses the inner binary.
 
 A deny rule that names a path is matched by the basename of its path on an inner
 layer, since the wrapper may find the denied file through its own lookup. A path-form
@@ -1186,6 +1216,234 @@ only when the inner command has no rule of its own. A `prefix` deny can make the
 wrapper rule dead. `cg lint`, `cg check`, and the `rule_warnings` field of
 `cg_info` report both. Warnings are a separate severity: a lint run with only
 warnings still exits 0.
+
+#### Programs with a required shape
+
+A built-in list names the programs that do not run their arguments as a command
+under every spelling. Each entry has a shape that a wrapper rule on it must
+start with, or it has none. cg checks the rule. It does not block the program.
+
+The list holds these entries.
+
+| Entry | Shape |
+| --- | --- |
+| `ssh` | none |
+| `su` | none |
+| `sudo -s` | none |
+| `sudo -i` | none |
+| `flock -c` | none |
+| `nix-shell --run` | none |
+| `entr -s` | none |
+| `parallel` | none |
+| `script` | none |
+| `xterm -e` | none |
+| `fish` | none |
+| `dash` | none |
+| `ksh` | none |
+| `csh` | none |
+| `tcsh` | none |
+| `pipenv run` | none |
+| `watch` | `[watch, -x]` |
+| `direnv exec` | `[direnv, exec, DIR]` |
+| `docker exec` | `[docker, exec, CONTAINER]` |
+| `docker container exec` | `[docker, container, exec, CONTAINER]` |
+| `docker compose exec` | `[docker, compose, exec, SERVICE]` |
+| `docker-compose exec` | `[docker-compose, exec, SERVICE]` |
+| `podman exec` | `[podman, exec, CONTAINER]` |
+| `podman container exec` | `[podman, container, exec, CONTAINER]` |
+| `chroot` | `[chroot, NEWROOT]` |
+| `kubectl exec` | `[kubectl, exec, POD, --]` |
+| `docker run` | `[docker, run, --entrypoint=, IMAGE]` |
+| `docker container run` | `[docker, container, run, --entrypoint=, IMAGE]` |
+| `podman run` | `[podman, run, --entrypoint=, IMAGE]` |
+| `podman container run` | `[podman, container, run, --entrypoint=, IMAGE]` |
+| `npx` | `[npx, --package=PKG]` |
+| `npm exec` | `[npm, exec, --package=PKG, --]` |
+| `npm x` | `[npm, x, --package=PKG, --]` |
+| `tmux new-session` | `[tmux, new-session, --]` |
+| `tmux new` | `[tmux, new, --]` |
+| `nsenter` | `[nsenter, --target=PID, --]` |
+| `mise exec` | `[mise, exec, --]` |
+| `mise x` | `[mise, x, --]` |
+| `nix develop` | `[nix, develop, -c]` |
+
+That is the whole list. A rule on an entry with no shape is always rejected. Use an
+`exact` rule for that command. An entry that names a flag, such as `sudo -s`,
+covers only rules with that flag in that place. So `[sudo]` and `[flock]` load.
+
+The uppercase words stand for one token each. The rest of each shape reads like
+this.
+
+- A `--name=value` token may come before a subcommand. So
+  `[docker, --context=default, exec, web]` reads as `docker exec`. cg reads the
+  tokens as text and knows no program's flags.
+- `docker exec`, its relatives, `chroot`, and `kubectl exec` take any number of
+  `--name=value` options before the target. The target does not start with `-`.
+  So `[docker, exec, --user=root, web]` loads, and `[docker, exec, -u, root]`
+  does not.
+- `docker run` and `podman run` need the empty `--entrypoint=` among those
+  options. It clears the image's entrypoint, which would otherwise read the
+  arguments.
+- `npx`, `npm exec`, and `npm x` take one or more `--package=PKG`. An empty
+  package is rejected.
+- `direnv exec` takes any one token as the directory. cg never checks it as a
+  path. A token that names a file makes `direnv` run that file. cg does not read
+  that file's name as a program either. With `[direnv, exec, ./docker, exec, web]`
+  and a sandboxed `ls` rule, `direnv exec ./docker exec web ls` runs under the
+  sandbox. If `./docker` is the docker CLI, `ls` runs in the container, where the
+  sandbox does not reach.
+- `tmux new-session` takes any tokens that start with `-`, then `--`. Attach each
+  flag's value to it, such as `-sname`.
+- `nsenter` takes long options only, at least one of them `--name=value`, then
+  `--`.
+- `mise exec` takes tool specs and `--name=value` options other than
+  `--command=`, then `--`.
+- `nix develop` takes an optional installable, then `-c` or `--command`.
+
+A rule that ends on `-x`, `-c`, or `--command` also draws the warning about a rule
+that ends on a flag. Both stand. `direnv exec`, `mise exec`, and `nix develop` load
+project files, which can run code before the command does.
+
+A shape is a required start. Tokens may follow it, and they are checked as a layer
+of their own.
+
+- The first of them may not start with `-`, so `[npx, --package=p, -c]` and
+  `[docker, exec, web, --]` are rejected.
+- A listed program there needs its own shape. `[direnv, exec, DIR, watch]` is
+  rejected, and `[direnv, exec, DIR, watch, -x]` loads.
+- `[direnv, exec, DIR, nice]` loads and peels four tokens.
+
+cg reads every token of a rule that a shape did not take, unless it starts with
+`-`, as a possible program. So the value of a flag counts too.
+`[sudo, -u, ssh]` is rejected, and `[sudo, --user=ssh]` loads. A rule also fails
+when it stops partway through an entry, at its head or after a complete shape,
+since the command would supply the rest. Examples are `[docker]` and
+`[direnv, exec, DIR, npm]`. Elsewhere only a whole entry counts, so
+`[sudo, -g, docker]` is not read as `docker exec`.
+
+A token that is a path is read by the name of its file. A project's own
+`./scripts/watch` is read as `watch`.
+
+#### Guarded programs
+
+Some guards follow a program wherever a wrapper rule names it. A listed program is
+guarded unless the list holds it only with a flag. The guards read the programs in
+a rule, not what a shape takes. A directory, a new root, a container, or a tool
+spec is never read as a program, so `[direnv, exec, /srv/docker]` does not name
+`docker`.
+
+The guarded programs are `ssh`, `su`, `parallel`, `script`, `fish`, `dash`, `ksh`,
+`csh`, `tcsh`, `pipenv`, `watch`, `direnv`, `docker`, `docker-compose`, `podman`,
+`chroot`, `kubectl`, `npx`, `npm`, `tmux`, `nsenter`, `mise`, and `nix`.
+
+cg does not guard `sudo`, `flock`, `nix-shell`, `entr`, or `xterm`, which the list
+holds only with a flag.
+
+- A guarded program at any position of a wrapper rule needs a `version: 3` file.
+  That includes `[nice, docker]` and `[sudo, -g, docker]`. See "Rules file
+  version".
+- A command headed by a guarded program, or peeled by a rule that names one,
+  refuses every `env` name that a deciding rule does not permit. See "Environment
+  overrides".
+- Some programs run the command where a local sandbox does not reach. When a
+  wrapper rule that names one peels, and the inner command's rule names a sandbox,
+  the call is refused. That holds in every mode. An allow rule that outranks the
+  chain still decides.
+
+The remote programs are `docker`, `docker-compose`, `podman`, `kubectl`, and
+`tmux`.
+
+The refusal covers a program that the call peels through. With a `wrapper: [nice]`
+rule, a sandboxed `prefix: [docker, ps]` rule still runs `nice docker ps` in its
+sandbox. `chroot`,
+`nsenter`, and `direnv exec` keep the sandbox too. Through the remote programs,
+and through `chroot` and `nsenter`, cg judges a name or a path on this machine.
+The file that runs may be another one.
+
+#### When a command matches
+
+A load reads only the words of a rule. cg checks the rule again when a command
+matches it, with the programs that the command runs. A program counts by the name
+typed, and by the names of the files it resolves to. A rule that fails this check
+does not peel, and `cg check` says why. It still peels for deny rules. The check
+catches these.
+
+- A rule that names a symlink to a listed program without its shape. With
+  `mywatch` linked to `watch`, `[nice, ./mywatch]` does not peel.
+- A rule that names a symlink to a guarded program in a file below `version: 3`.
+- A `tmux` command with an argument that ends in an unescaped `;`, other than the
+  last one. `tmux` runs what follows as another command.
+
+For allow rules, cg holds a failed rule to what would have happened had it
+passed. When the call would then run under a sandbox or be refused, the call is
+refused or runs under that same sandbox. It may get the verdict it would get with
+the rule deleted only when, with the rule passing, it would run with no sandbox
+or prompt.
+
+So a failed rule still ranks in the peel's place:
+
+- When an allow rule outranks or ties its chain and wins, that allow rule
+  decides the call. One thing can still overrule it: a passing wrapper rule
+  whose chain outranks the allow. That chain then counts too.
+- When its chain decides, and the call would be refused or sandboxed, the call is
+  refused. This holds in every mode.
+- When its chain decides, and the call would run with no sandbox or prompt, the
+  next best wrapper rule peels.
+
+For example, take `[nice, ./mywatch]` and `[nice]` as wrapper rules, `[ls]` and
+`[nice, ./mywatch, ls]` as allow rules, and a sandboxed exact rule for
+`[./mywatch, ls, -l]`. `nice ./mywatch ls -l` runs under that sandbox. The bare
+allow only ties the failed chain, but the `[nice]` chain is longer than both.
+
+cg checks every failed rule that would have peeled had it passed, not only the
+best one.
+
+The same applies behind other wrapper rules. An outer allow that would have run
+the call in its sandbox still does, or the call is refused.
+
+One case is excepted. A passing wrapper rule that matches the same command and
+peels equal with the failed one, or ahead of it, peels in its place. "Ahead" is
+the order that picks the peel: the longer rule, then a path-form rule over a
+bare-name one, then a project rule over a global one. So two rules of equal rank
+that differ only in `permit_unsafe_envs` are not compared.
+
+cg does not ask what the file would do without the failed rule. So a wrapper rule
+that the failed one would have peeled ahead of, or a broader allow that does not
+outrank the chain, lifts no refusal, even when it names the same sandbox. Fix the
+rule that `cg check` names.
+
+#### When the load rejects a rule
+
+A rejected rule fails the load, so `cg mcp` does not start. `cg rule add` refuses
+the rule and writes nothing. For a rule already in a file, edit the file by hand,
+since `cg rule rm` loads the rules first. Then run `cg lint` from the new build.
+It reports each rejected rule with its line and the shape it needs. A server that
+is still running is the old build, so its `cg_check` applies the old list.
+
+Deleting a rejected rule also changes what deny rules reach. A deny no longer
+reaches through that program.
+
+#### What the list misses
+
+The list is a backstop. It reads the words of the rule.
+
+- It misses combined flags such as `sudo -Es`, and flags in the middle such as
+  `sudo -u bob -s`.
+- A bare flag before a subcommand, as in `[docker, --context, x, exec, -u, root]`,
+  skips the shape check. So does an abbreviated subcommand such as `tmux new-ses`.
+  The guards still apply.
+- `podman exec` with `--latest=` or `--cidfile=` needs no container token. cg
+  still reads the next token as the container, and judges the words after it.
+- `tmux new-session` runs a single argument through a shell, and cg does not check
+  for that. `npx` on npm 10 hands the command token to a shell the same way.
+- It misses unlisted programs, such as `podman-compose`. Tools that load
+  environment variables from project files are one such class.
+- A program that resolves to a multi-call binary also counts as that binary. A
+  `mise` shim counts as `mise`, which is guarded. With `go` as a shim,
+  `prefix: [go]` refuses an unpermitted `env` name. A one-token wrapper rule on a
+  shim reads as the start of `mise exec`, so it never peels.
+
+### Lint, check, and prompts
 
 `cg lint` checks each file on its own first, then the merged rules. When one file cannot be
 read, as in a shell that may not read `~/.config`, it reports that file as unreadable and
@@ -1429,7 +1687,7 @@ later commands ask again. `cg_info` lists the current session's rules under
 
 An allow rule can name a sandbox. cg then runs its command under a macOS Seatbelt profile.
 The rules still decide whether a command runs. The profile limits what it can reach once it
-does. A file that uses sandboxes must say `version: 2`.
+does. A file that uses sandboxes must say `version: 2` or later.
 
 ```yaml
 version: 2
@@ -1461,15 +1719,16 @@ allow:
   defines fails the load.
 - Only `exact`, `prefix`, `glob`, and `regex` allow rules take `sandbox`. A wrapped command runs
   under the sandbox of its inner rule. The most specific rule decides the sandbox, and equally
-  specific rules that name different sandboxes refuse the call.
+  specific rules that name different sandboxes refuse the call. Some wrapper rules refuse the call
+  instead of running it outside the sandbox. See "Wrapper rules".
 - A command that a prompt approves, and a rule that remember adds, to the file or to the session,
   runs with no sandbox.
 - Each profile is read once at load and applied as written, so editing the file later changes
   nothing until cg restarts. The load also compiles it by running it on `/usr/bin/true`, and a
   profile that is missing or does not compile fails the load. A profile that imports another file
   reads that file at each run. A run whose import broke is refused with the compile error.
-- A version 2 file rejects unknown keys, so a typo such as `sanbox:` fails the load. The one
-  exception is `tests`, a reserved key. An older cg rejects a version 2 file outright.
+- A file at version 2 or later rejects unknown keys, so a typo such as `sanbox:` fails the load. The
+  one exception is `tests`, a reserved key. A cg that predates a file's version rejects it outright.
 - A sandboxed command execs the path `PATH` found, so a multiplexer shim or a virtualenv
   interpreter keeps working. Its argv[0] is that absolute path. The run record shows the typed
   command and the sandbox name.
@@ -1568,12 +1827,14 @@ cg rule add|rm SECTION --kind KIND [--global] [FLAGS] -- TOKENS...
   - `--permit-unsafe-env` is valid on `allow` only.
   - `--sandbox` is valid on an `allow` rule of kind `exact`, `prefix`, `glob`, or `regex`. It is refused on `deny`,
     on `restrict`, and on a `wrapper`. The name must be defined under `sandboxes` in the target file, which must be
-    `version: 2`. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
+    `version: 2` or later. A rule with `--sandbox` cannot permit a variable that starts with `DYLD_`.
   - `--as-basename` is valid on `glob` and `regex` rules only, in any section. It is refused on `exact`, `prefix`,
     and `wrapper`, where the first token's shape already picks the form.
   - `--kind wrapper` is valid in `allow` only.
   - An `allow` rule's first token must not start with `-`.
   - A token of an `exact`, `prefix`, or `wrapper` rule must not be empty.
+  - A `wrapper` rule must pass the checks under "Programs with a required shape". One that names a guarded
+    program needs a target file at `version: 3`. A new file that `add` creates for it declares that version.
 - `rm` accepts the same flags and ignores all but `--kind`, the payload, and `--global`, because a rule's identity
   is its kind and payload.
 - `add --replace` swaps every existing entry that has the same kind and payload but other fields.
@@ -1672,7 +1933,7 @@ and `cg check` never show session rules, since they run with no server.
 
 A rules file may carry a `tests:` section. It lists commands and the verdict the file is expected
 to give each. It guards an edit: a later change that widens or narrows a rule makes a test fail.
-`version: 1` and `version: 2` files both take it. Nothing writes the section but you.
+A file of any version takes it. Nothing writes the section but you.
 
 `tests` is a reserved top-level key. The server accepts any value under it and validates none at
 load. A `version: 1` file ignores unknown top-level keys, so a cg that predates the section still
@@ -1701,6 +1962,7 @@ tests:
 - A test is judged on its own file plus the built-in denies, under that file's own `mode`. The other
   file never decides it, so a committed test passes for a teammate and in CI. The decision is the
   one `cg_run` makes. A refusal because a sandbox cannot be applied never counts as `expect: refuse`.
+  That includes a refusal made to keep a wrapped command from running outside its sandbox.
 - When the merged rules on this machine decide differently, the test still passes or fails on its own
   file. Its result carries a note that names the cause, such as the global file's mode or a rule in
   the global file.

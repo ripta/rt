@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -503,6 +504,13 @@ func newEmptyProjectDoc() *yaml.Node {
 	}
 
 	return &yaml.Node{Kind: yaml.DocumentNode, Content: []*yaml.Node{root}}
+}
+
+// setVersion rewrites the version of a document that has one.
+func setVersion(root *yaml.Node, version int) {
+	if node := findMapValue(root, "version"); node != nil {
+		node.Value = strconv.Itoa(version)
+	}
 }
 
 // strScalar builds a string scalar node with an explicit tag.

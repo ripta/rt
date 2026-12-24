@@ -352,11 +352,16 @@ func writeChainText(w io.Writer, v approve.Verdict, layers []approve.LayerMatche
 		fmt.Fprintln(w)
 
 		if len(cl.Wrappers) > 0 {
+			verb := "peeled by"
+			if cl.Step == approve.StepSandboxRefusal {
+				verb = "reached by"
+			}
+
 			patterns := make([]string, len(cl.Wrappers))
 			for j, r := range cl.Wrappers {
 				patterns[j] = r.Pattern()
 			}
-			fmt.Fprintf(w, "        peeled by wrapper %s\n", strings.Join(patterns, " or "))
+			fmt.Fprintf(w, "        %s wrapper %s\n", verb, strings.Join(patterns, " or "))
 		}
 
 		switch {
@@ -366,7 +371,7 @@ func writeChainText(w io.Writer, v approve.Verdict, layers []approve.LayerMatche
 			fmt.Fprintf(w, "        peel runs, permitted by %s\n", chainRuleLabel(cl))
 		case cl.Step == approve.StepInner:
 			fmt.Fprintf(w, "        inner verdict stands, peel permitted by %s\n", chainRuleLabel(cl))
-		case cl.Step == approve.StepEnvRefusal:
+		case cl.Step == approve.StepEnvRefusal || cl.Step == approve.StepSandboxRefusal:
 			fmt.Fprintf(w, "        %s: %s\n", cl.Step, chainRuleLabel(cl))
 		default:
 			fmt.Fprintf(w, "        %s\n", chainRuleLabel(cl))
@@ -381,8 +386,16 @@ func writeChainText(w io.Writer, v approve.Verdict, layers []approve.LayerMatche
 		fmt.Fprintf(w, "  env refused at layer [%d]\n", len(v.Chain)-1)
 	}
 
+	if len(v.BadEnvs) > 0 && v.StrictWhy != "" {
+		fmt.Fprintf(w, "  every env name needs a permit, since %s\n", v.StrictWhy)
+	}
+
+	if loss := v.SandboxLoss; loss != nil {
+		fmt.Fprintf(w, "  refused to keep the command in sandbox %q: %s\n", loss.Sandbox, loss.Cause)
+	}
+
 	for _, sk := range v.Skipped {
-		fmt.Fprintf(w, "  wrapper %s did not peel at offset %d: %s\n", sk.Rule.Pattern(), sk.Offset, sk.Reason)
+		fmt.Fprintf(w, "  wrapper %s did not peel at offset %d: %s\n", sk.Rule.Pattern(), sk.Offset, sk.String())
 	}
 }
 

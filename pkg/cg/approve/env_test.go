@@ -14,7 +14,7 @@ type disallowedEnvsTest struct {
 
 var disallowedEnvsTests = []disallowedEnvsTest{
 	{name: "no env", env: nil, want: nil},
-	{name: "only safe vars", env: map[string]string{"FOO": "1", "HOME": "/x"}, want: nil},
+	{name: "only safe vars", env: map[string]string{"FOO": "1", "SHELL": "/x"}, want: nil},
 	{name: "dangerous var refused", env: map[string]string{"LD_PRELOAD": "evil.so"}, want: []string{"LD_PRELOAD"}},
 	{
 		name:   "dangerous var permitted",

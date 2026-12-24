@@ -3,6 +3,8 @@ package approvecmd
 import (
 	"encoding/json"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -10,7 +12,7 @@ import (
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
-const wrapperRules = "version: 1\nallow:\n  - wrapper: [nice, -n, \"19\"]\n  - prefix: [echo]\n  - wrapper: [watch]\n"
+const wrapperRules = "version: 1\nallow:\n  - wrapper: [nice, -n, \"19\"]\n  - prefix: [echo]\n"
 
 func TestCheckWrapperRunsInnerAllow(t *testing.T) {
 	out, err := runCheck(t, t.TempDir(), wrapperRules, "--", "nice", "-n", "19", "echo", "hi")
@@ -56,13 +58,41 @@ func TestCheckWrapperJSONCarriesChain(t *testing.T) {
 	}
 }
 
+// linkedWatch returns a project root holding ./mywatch, a symlink to an executable named watch.
+func linkedWatch(t *testing.T) string {
+	t.Helper()
+
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	watch := filepath.Join(root, "watch")
+	if err := os.WriteFile(watch, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(watch, filepath.Join(root, "mywatch")); err != nil {
+		t.Fatal(err)
+	}
+
+	return root
+}
+
 func TestCheckWrapperExplainsWhyItDidNotPeel(t *testing.T) {
-	out, err := runCheck(t, t.TempDir(), wrapperRules, "--", "watch", "echo", "hi")
+	// A rule that names a symlink loads, since a load cannot see the link.
+	root := linkedWatch(t)
+	linked := "version: 3\nallow:\n  - wrapper: [./mywatch]\n  - prefix: [echo]\n"
+
+	out, err := runCheck(t, root, linked, "--cwd", root, "--", "./mywatch", "echo", "hi")
 	if exitCode(t, err) != 3 {
 		t.Fatalf("exit code = %d, want 3; out = %s", exitCode(t, err), out)
 	}
-	if !strings.Contains(out, "wrapper [watch] did not peel at offset 0") || !strings.Contains(out, "breaks the wrapper contract") {
-		t.Errorf("output should explain the listed program:\n%s", out)
+	for _, want := range []string{
+		"wrapper [./mywatch] did not peel at offset 0", "breaks the wrapper contract", "mywatch resolves to watch",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
 	}
 
 	out, err = runCheck(t, t.TempDir(), wrapperRules, "--", "nice", "-n", "19", "--", "echo", "hi")
@@ -71,6 +101,25 @@ func TestCheckWrapperExplainsWhyItDidNotPeel(t *testing.T) {
 	}
 	if !strings.Contains(out, "starts with '-'") {
 		t.Errorf("output should explain the dash guard:\n%s", out)
+	}
+}
+
+func TestCheckWrapperExplainsALostSandbox(t *testing.T) {
+	root := linkedWatch(t)
+	writeProfile(t, root, "(version 1)\n(allow default)\n")
+	rules := "version: 3\nsandboxes:\n  go:\n    seatbelt: {profile: go.sb, already_sandboxed: run}\n" +
+		"allow:\n  - wrapper: [nice, ./mywatch]\n  - prefix: [echo]\n    sandbox: go\n"
+
+	out, err := runCheck(t, root, rules, "--cwd", root, "--", "nice", "./mywatch", "echo", "hi")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1; out = %s", exitCode(t, err), out)
+	}
+	for _, want := range []string{
+		`refused to keep the command in sandbox "go"`, "wrapper [nice, ./mywatch] did not peel at offset 0",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
 	}
 }
 

@@ -43,6 +43,10 @@ const (
 // Block and Detail say why that sandbox does not apply, in the gate's own words. Rule is the deciding
 // rule, when one decided.
 type TestJudgement struct {
+	// Lost is set when the only reason for a refusal is that the command would run outside its
+	// sandbox. Such a refusal is no verdict of the rules on the command.
+	Lost string
+
 	Decision Decision
 	Sandbox  string
 	Block    SandboxBlock
@@ -336,6 +340,8 @@ func (s TestSuite) runEntry(judge TestJudge, e TestEntry) TestResult {
 		switch {
 		case got.Word() != e.Expect:
 			res.Status, res.Reason = TestFail, fmt.Sprintf("expected %s, got %s", e.Expect, got.Word())
+		case got == DecisionRefuse && lostOnly(own) != "":
+			res.Status, res.Reason = TestFail, lostOnly(own)
 		case got == DecisionRun:
 			// A run that the gate would refuse for a sandbox is no pass. A refusal or a prompt is
 			// decided by a rule whatever a sandbox does, so only a run needs the check.
@@ -361,6 +367,8 @@ func (s TestSuite) runEntry(judge TestJudge, e TestEntry) TestResult {
 	switch {
 	case j.Decision.Word() != e.Expect:
 		res.Status, res.Reason = TestFail, fmt.Sprintf("expected %s, got %s", e.Expect, describeJudgement(j))
+	case e.Expect == ExpectRefuse && j.Lost != "":
+		res.Status, res.Reason = TestFail, j.Lost
 	case e.Expect == ExpectRun && j.Sandbox != e.Sandbox:
 		res.Status, res.Reason = TestFail, fmt.Sprintf("expected %s, got %s", describeExpectation(e), describeJudgement(j))
 	case e.Expect == ExpectRun && j.Block != BlockNone && e.Sandbox != "":
@@ -379,6 +387,24 @@ func (s TestSuite) judgeAll(judge TestJudge, rs *Ruleset, argvs [][]string, cwd 
 	}
 
 	return out
+}
+
+// lostOnly returns the reason when every refusal among js is one that only keeps a command in its
+// sandbox, and "" otherwise.
+func lostOnly(js []TestJudgement) string {
+	var lost string
+
+	for _, j := range js {
+		if j.Decision != DecisionRefuse {
+			continue
+		}
+		if j.Lost == "" {
+			return ""
+		}
+		lost = j.Lost
+	}
+
+	return lost
 }
 
 func aggregateJudgements(js []TestJudgement) Decision {

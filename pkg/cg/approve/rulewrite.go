@@ -3,6 +3,8 @@ package approve
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -351,6 +353,14 @@ func (s *Store) addRule(layer string, section Section, rule Rule, mode addMode, 
 	}
 
 	return s.writeLayer(t, strategy, true, onWritten, func(root *yaml.Node, path string) (Outcome, int, bool, error) {
+		// A file this write creates declares the version its first rule needs. An existing file
+		// keeps its version, so the render check refuses the rule instead.
+		if !t.layer.Present && guardedWrapper(&rule) {
+			if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+				setVersion(root, guardedVersion)
+			}
+		}
+
 		seq := ensureSeq(root, string(section))
 		entry := buildRuleEntry(&rule, section)
 
@@ -589,6 +599,12 @@ func validateAuthored(rule *Rule, section Section) error {
 		return ErrDashFirstToken
 	case rule.Sandbox != "" && slices.ContainsFunc(rule.PermitUnsafeEnvs, func(name string) bool { return strings.HasPrefix(name, "DYLD_") }):
 		return ErrSandboxWithDYLD
+	}
+
+	if rule.kind == KindWrapper {
+		if why := lintWrapper(tokensOf(rule), ruleNames(tokensOf(rule))); why != "" {
+			return fmt.Errorf("the rule %w: %s", ErrWrapperRejected, why)
+		}
 	}
 
 	return nil

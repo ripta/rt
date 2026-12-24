@@ -22,6 +22,13 @@ var dangerousEnvs = map[string]struct{}{
 	"NODE_OPTIONS":          {},
 	"PERL5LIB":              {},
 	"RUBYOPT":               {},
+	"DIRENV_DIFF":           {},
+	"DIRENV_CONFIG":         {},
+	"DIRENV_BASH":           {},
+	"XDG_CONFIG_HOME":       {},
+	"XDG_DATA_HOME":         {},
+	"HOME":                  {},
+	"BASH_ENV":              {},
 }
 
 // DisallowedEnvs returns the dangerous environment-variable names present in env
@@ -30,6 +37,13 @@ var dangerousEnvs = map[string]struct{}{
 // permitted. Only allow rules carry permit_unsafe_envs; on any other rule the
 // permit set is empty, so every dangerous key is reported.
 func (r *Rule) DisallowedEnvs(env map[string]string) []string {
+	return r.disallowed(env, false)
+}
+
+// disallowed is DisallowedEnvs, and under strict every name in env counts as dangerous. A wrapper
+// chain through a guarded program is strict, since that program reads environment the set above
+// cannot enumerate.
+func (r *Rule) disallowed(env map[string]string, strict bool) []string {
 	if len(env) == 0 {
 		return nil
 	}
@@ -41,7 +55,7 @@ func (r *Rule) DisallowedEnvs(env map[string]string) []string {
 
 	var bad []string
 	for name := range env {
-		if _, dangerous := dangerousEnvs[name]; !dangerous {
+		if _, dangerous := dangerousEnvs[name]; !dangerous && !strict {
 			continue
 		}
 		if _, ok := permitted[name]; ok {

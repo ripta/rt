@@ -8,7 +8,10 @@ import (
 	"github.com/ripta/rt/pkg/cg/model"
 )
 
-func wrapperRule(tokens ...string) Rule { return Rule{Wrapper: tokens, kind: KindWrapper} }
+// wrapperRule builds a rule as a version 3 file would, so a guarded program is judged by its shape.
+func wrapperRule(tokens ...string) Rule {
+	return Rule{Wrapper: tokens, kind: KindWrapper, version: guardedVersion}
+}
 
 func permitting(r Rule, names ...string) Rule {
 	r.PermitUnsafeEnvs = names
@@ -191,36 +194,6 @@ var wrapperTests = []wrapperTest{
 		allow:     []Rule{wrapperRule("nice")},
 		argv:      []string{"nice", "foo"},
 		want:      DecisionPrompt,
-		wantChain: 2,
-	},
-	{
-		name:      "listed program never peels in the allow tier",
-		allow:     []Rule{wrapperRule("watch"), prefixRule("make")},
-		argv:      []string{"watch", "make", "test"},
-		want:      DecisionPrompt,
-		wantSkips: []SkipReason{SkipContract},
-	},
-	{
-		name:      "listed program still peels for deny",
-		deny:      []Rule{prefixRule("rm")},
-		allow:     []Rule{wrapperRule("watch")},
-		argv:      []string{"watch", "rm", "x"},
-		want:      DecisionRefuse,
-		wantChain: 2,
-		wantSkips: []SkipReason{SkipContract},
-	},
-	{
-		name:      "listed subcommand prefix stops the peel",
-		allow:     []Rule{wrapperRule("docker"), prefixRule("ls")},
-		argv:      []string{"docker", "exec", "c", "ls"},
-		want:      DecisionPrompt,
-		wantSkips: []SkipReason{SkipContract},
-	},
-	{
-		name:      "unlisted subcommand of a listed program peels",
-		allow:     []Rule{wrapperRule("docker"), prefixRule("ls")},
-		argv:      []string{"docker", "ls"},
-		want:      DecisionRun,
 		wantChain: 2,
 	},
 	{

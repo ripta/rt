@@ -342,6 +342,56 @@ func compareChain(members []rank, a rank) chainRel {
 	return chainIncomparable
 }
 
+// extremeRanks returns the distinct ranks of the lowest and the highest count, in a fixed order. They
+// are all that compareChain turns on, for these members and for any chain built on them.
+//
+// A higher count outranks whatever else differs, and a wrapper adds the same count to every member.
+// So when the lowest counted members outrank an allow, every member does. When an allow outranks the
+// highest counted ones, it outranks every member.
+func extremeRanks(members []rank) []rank {
+	if len(members) == 0 {
+		return nil
+	}
+
+	lo, hi := members[0].count, members[0].count
+	for _, m := range members[1:] {
+		lo, hi = min(lo, m.count), max(hi, m.count)
+	}
+
+	var out []rank
+	for _, m := range members {
+		if (m.count == lo || m.count == hi) && !slices.Contains(out, m) {
+			out = append(out, m)
+		}
+	}
+
+	slices.SortFunc(out, func(a, b rank) int {
+		if a.path != b.path {
+			if a.path {
+				return -1
+			}
+			return 1
+		}
+
+		return cmp.Or(cmp.Compare(a.count, b.count), cmp.Compare(a.shape, b.shape), cmp.Compare(a.layer, b.layer))
+	})
+
+	return out
+}
+
+// boundRanks keeps a chain's members from growing with every layer. It keeps the first member, which
+// Explain displays the chain at, and the extreme ranks.
+func boundRanks(members []rank) []rank {
+	if len(members) == 0 {
+		return members
+	}
+
+	first := members[0]
+	rest := slices.DeleteFunc(extremeRanks(members), func(m rank) bool { return m == first })
+
+	return append([]rank{first}, rest...)
+}
+
 // chainMembers ranks a peel as one member per inner member.
 //
 // The count is the wrapper's tokens plus the inner count, and the kind is the inner member's. The
@@ -364,5 +414,5 @@ func chainMembers(wrappers []*Rule, inner []rank) []rank {
 		})
 	}
 
-	return out
+	return boundRanks(out)
 }

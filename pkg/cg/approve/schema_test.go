@@ -40,7 +40,7 @@ var parseTests = []parseTest{
 	},
 	{
 		name:    "wrong version",
-		yaml:    "version: 3\n",
+		yaml:    "version: 4\n",
 		wantErr: ErrUnknownVersion,
 	},
 	{

@@ -14,8 +14,6 @@ const (
 	// WarnDanglingFlag marks a wrapper rule that ends on a bare flag, which may be
 	// waiting for a value the wrapper then reads from the inner command.
 	WarnDanglingFlag WarningKind = iota
-	// WarnBreaksContract marks a wrapper rule on a program from the built-in list.
-	WarnBreaksContract
 	// WarnDashFirstToken marks a deny or restrict rule whose first token starts with '-'.
 	WarnDashFirstToken
 	// WarnCoveredByAllow marks a wrapper rule that a prefix allow makes pointless.
@@ -176,15 +174,6 @@ func wrapperWarnings(rule *Rule, label string) []Warning {
 				"inner command's first token as that value, and cg judges a different command than the one that "+
 				"runs. A rule ending in a boolean flag, such as [caffeinate, -i], also warns. Appending -- "+
 				"changes what the rule matches, so it does not silence this warning.", label),
-		})
-	}
-
-	if entry := listedEntry(newForm(tokens[0], tokens[1:])); entry != nil {
-		out = append(out, Warning{
-			Kind: WarnBreaksContract,
-			Message: fmt.Sprintf("%s has no effect: %s does not re-execute its arguments as a command, so the "+
-				"rule never peels. An exact rule on the same program still works.",
-				label, strings.Join(entry, " ")),
 		})
 	}
 
