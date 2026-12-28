@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 type expressionTest struct {
@@ -60,7 +59,9 @@ func TestExpressionVariables(t *testing.T) {
 				},
 			}}
 
-			require.NoError(t, test.Apply(m))
+			if !assert.NoError(t, test.Apply(m)) {
+				return
+			}
 
 			got := map[string][]string{}
 			for _, g := range m.Groups {
