@@ -7,7 +7,7 @@ imports:
 install: hyper
 
 install-protoc:
-	go install -v google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.11
+	go install -v google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 
 hyper:
 	go install -v ./hypercmd/rt
