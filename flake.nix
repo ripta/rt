@@ -22,7 +22,7 @@
           version = self.shortRev or self.dirtyShortRev or "unknown";
           src = self;
 
-          vendorHash = "sha256-DiKG8V+5lnrlER7b3mVCIJvc2aO1DpK50fq0iGI+rx4=";
+          vendorHash = "sha256-rrSitN5yjN0e7Z92VEEGka/DiBVyWtn91XprC0whJgI=";
 
           subPackages = [ "hypercmd/rt" ];
 

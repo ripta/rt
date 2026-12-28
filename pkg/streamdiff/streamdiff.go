@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/cel-go/common/types/ref"
+	"cel.dev/cel-go/common/types/ref"
 	"github.com/r3labs/diff/v3"
 	"github.com/spf13/cobra"
 	"github.com/thediveo/enumflag/v2"
