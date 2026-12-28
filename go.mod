@@ -3,11 +3,11 @@ module github.com/ripta/rt
 go 1.27.0
 
 require (
+	cel.dev/cel-go v0.33.5
 	github.com/BurntSushi/toml v1.6.0
 	github.com/containerd/console v1.0.5
 	github.com/elk-language/go-prompt v1.7.0
 	github.com/go-logfmt/logfmt v0.6.1
-	github.com/google/cel-go v0.30.0
 	github.com/google/jsonschema-go v0.4.4
 	github.com/gosuri/uilive v0.0.4
 	github.com/hashicorp/hcl/v2 v2.26.0
