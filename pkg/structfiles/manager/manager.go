@@ -269,6 +269,7 @@ func (m *Manager) Filter(expr string, include bool) error {
 	opts := []cel.EnvOption{}
 	opts = append(opts, cel.Variable("doc", cel.DynType))
 	opts = append(opts, cel.Variable("index", cel.IntType))
+	opts = append(opts, cel.Variable("source", cel.MapType(cel.StringType, cel.DynType)))
 
 	env, err := cel.NewEnv(opts...)
 	if err != nil {
@@ -340,6 +341,7 @@ func (m *Manager) GroupBy(expr string) error {
 	opts := []cel.EnvOption{}
 	opts = append(opts, cel.Variable("doc", cel.DynType))
 	opts = append(opts, cel.Variable("index", cel.IntType))
+	opts = append(opts, cel.Variable("source", cel.MapType(cel.StringType, cel.DynType)))
 
 	env, err := cel.NewEnv(opts...)
 	if err != nil {
@@ -442,11 +444,20 @@ func (m *Manager) SortBy(expr string) error {
 		return err
 	}
 
+	// Sorting moves documents around, so each one keeps the index it had before the sort.
+	indexes := map[*DocumentInfo]int{}
+	for _, g := range m.Groups {
+		for _, di := range g.Documents {
+			indexes[di] = len(indexes)
+		}
+	}
+
 	var errs []error
 	for _, g := range m.Groups {
 		sort.Slice(g.Documents, func(i, j int) bool {
 			v1 := map[string]any{
-				"doc": *g.Documents[i].Document,
+				"doc":   *g.Documents[i].Document,
+				"index": indexes[g.Documents[i]],
 				"source": map[string]any{
 					"name":  g.Documents[i].SrcName,
 					"index": g.Documents[i].SrcIndex,
@@ -454,7 +465,8 @@ func (m *Manager) SortBy(expr string) error {
 			}
 
 			v2 := map[string]any{
-				"doc": *g.Documents[j].Document,
+				"doc":   *g.Documents[j].Document,
+				"index": indexes[g.Documents[j]],
 				"source": map[string]any{
 					"name":  g.Documents[j].SrcName,
 					"index": g.Documents[j].SrcIndex,
