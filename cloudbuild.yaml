@@ -1,3 +1,8 @@
+# Triggers: rt-pr and rt-main in us-central1.
+#
+# Logs go only to Cloud Logging, because a PR build's service account may not be able to
+# write to the default log bucket.
+
 steps:
   - name: 'golang:1.27-trixie'
     args:
@@ -5,3 +10,8 @@ steps:
       - -c
       - |
         go test ./...
+
+timeout: 1800s
+
+options:
+  logging: CLOUD_LOGGING_ONLY
