@@ -447,6 +447,17 @@ func TestHandleCancelProcessGone(t *testing.T) {
 	}
 }
 
+type cancelRefusalTest struct {
+	Name       string
+	Invocation string
+	Want       string
+}
+
+var cancelRefusalTests = []cancelRefusalTest{
+	{Name: "standalone", Invocation: "", Want: "cg cancel AAAAAA"},
+	{Name: "under rt", Invocation: "rt cg", Want: "rt cg cancel AAAAAA"},
+}
+
 func TestHandleCancelNotStartedHere(t *testing.T) {
 	t.Setenv("TMPDIR", t.TempDir())
 
@@ -458,6 +469,32 @@ func TestHandleCancelNotStartedHere(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "not started by this server") {
 		t.Errorf("error = %q, want not started by this server", err.Error())
+	}
+}
+
+// An agent that reconnected cannot cancel its earlier run here, so the refusal must name a command
+// that works as written: the cg the user runs, under the TMPDIR that holds the run.
+func TestCancelRefusalNamesTheShellCommand(t *testing.T) {
+	for _, test := range cancelRefusalTests {
+		t.Run(test.Name, func(t *testing.T) {
+			tmp := t.TempDir()
+			t.Setenv("TMPDIR", tmp)
+
+			seedRunDir(t, "AAAAAA", nil)
+
+			g := &gate{blindlyAllow: true, invocation: test.Invocation}
+			cs := connectGate(t, g, protocolMultiRoundTrip, nil)
+
+			_, refusal, err := callGated(t, cs, "cg_cancel", map[string]any{"id": "AAAAAA"})
+			if err != nil {
+				t.Fatalf("cg_cancel: %v", err)
+			}
+
+			want := "`TMPDIR='" + tmp + "' " + test.Want + "`"
+			if !strings.Contains(refusal, want) {
+				t.Errorf("refusal = %q, want it to contain %q", refusal, want)
+			}
+		})
 	}
 }
 

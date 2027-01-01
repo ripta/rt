@@ -107,7 +107,8 @@ func registerRunMany(s *mcpsdk.Server, reg *runRegistry, g *gate, origin runOrig
 		Name: "cg_run_many",
 		Description: "Run a flat pool of commands: each command runs repeat times, at most parallelism at once, with on_error deciding what a failure does to the rest. " +
 			"Use this instead of a shell loop, ;, or && when you run several slow or noisy commands, or repeat one. For &&, set on_error to \"stop\" and keep parallelism at 1. " +
-			"Returns the pool ID and a summary with per-run IDs; failed runs carry tail excerpts. Every run is an ordinary capture run for cg_meta/cg_stdout/cg_grep drill-down, and cg_wait on the pool ID aggregates. Not a workflow engine: no dependencies between runs, no conditionals, no per-run fallback. Set wait_timeout_auto to size the wait from earlier pools. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history.",
+			"Returns the pool ID and a summary with per-run IDs; failed runs carry tail excerpts. Every run is an ordinary capture run for cg_meta/cg_stdout/cg_grep drill-down, and cg_wait on the pool ID aggregates. Not a workflow engine: no dependencies between runs, no conditionals, no per-run fallback. Set wait_timeout_auto to size the wait from earlier pools. The response reports wait_timeout_ms_used. A timed_out response also carries elapsed_ms and, when earlier runs exist, history. " +
+			"If the connection closes during the call, a pool that had started keeps going. Once cg is back, find it with cg_list before running the commands again.",
 		InputSchema: requiredInputSchema[runManyInput](),
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in runManyInput) (*mcpsdk.CallToolResult, runManyOutput, error) {
 		return runManyWithTasks(ctx, reg, g, req, origin, tasks, in)
