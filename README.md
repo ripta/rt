@@ -588,8 +588,8 @@ runs fall back to filesystem polling. Same result, slightly coarser latency.
 Second, `cg_cancel` signals only runs and pools the current server started. It
 takes the pid from the supervisor's status pipe, never from a file under the
 capture root, because anything running as the same user can write there. After
-a restart, cancelling a pre-existing in-flight run is an error; use `cg cancel`
-from a shell instead. `cg cancel` does read the pid from the run's `pid` file,
+a restart, cancelling a pre-existing in-flight run is an error that prints the
+`cg cancel` command to run from a shell instead. `cg cancel` does read the pid from the run's `pid` file,
 so it first confirms the pid's parent is `cg supervise-run` for that run's
 directory, or for a pool that the pid itself is `cg supervise-pool` for the
 pool's directory. A pid that fails the check is refused and never signalled.

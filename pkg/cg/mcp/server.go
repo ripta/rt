@@ -115,7 +115,9 @@ If the client moves the call to the background, keep working or end the turn. Do
 
 A call that needs approval may return as a task before the user answers. Its command has not run yet. Do not call the tool again for that command while the task waits, since that stacks a second approval. The task completes with the command's result once it has run. It completes with a refusal, and nothing ran, when the user declines or the approval expires. When a task result reports a timed-out wait, the run goes on. Resume it with cg_wait on the run id in that result.
 
-Use wait=false only to run other work alongside the command. Use cg_wait to resume a run whose original call was lost, such as after a client restart. Runs are recorded on disk, so the ID stays valid.
+Use wait=false only to run other work alongside the command.
+
+If a cg call fails because the connection closed, the server was probably restarted, often by the user to load new approval rules. Runs and pools that had started keep going, and their output is still recorded. Do not run the command again yet. Once cg is back, find the run with cg_list by command and start time, then wait for it with cg_wait. The list covers other sessions too, and a pool row shows no command, so confirm with cg_meta. If there is no matching run, the command probably never started, such as when it was still waiting for approval, and you can call again.
 
 The cg CLI reads the same run records as these tools. To inspect many runs without pulling their output into context, write a shell script that calls cg meta, cg grep, cg wait, or cg search -o json, all of which print JSON, and have it print only a summary. Runs live under the capture_root that cg_info reports. A sandboxed shell often resolves a different TMPDIR than this server, so set TMPDIR to the parent of capture_root for those commands. Start runs with cg_run or cg_run_many; a sandboxed shell usually cannot write under this server's capture root.`
 
@@ -189,7 +191,7 @@ func newServer(v string, startedAt time.Time, sessionID string, g *gate, supervi
 	registerMeta(s)
 	registerStats(s)
 	registerWait(s, reg)
-	registerCancel(s, reg)
+	registerCancel(s, reg, g.invocationName())
 	registerPaths(s)
 	registerStreams(s)
 	registerGrep(s)

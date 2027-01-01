@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -33,13 +34,31 @@ type cancelOutput struct {
 	Finished       bool   `json:"finished"`
 }
 
-func registerCancel(s *mcpsdk.Server, reg *runRegistry) {
+// errNotStartedHere refuses an in-flight run or pool that this server holds no trusted pid for.
+var errNotStartedHere = errors.New("not started by this server")
+
+func registerCancel(s *mcpsdk.Server, reg *runRegistry, invocation string) {
 	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_cancel",
 		Description: "Signal a capture run's process group. Sends signal (default SIGTERM) to the run started by this server. Already-finished or already-gone runs return {signaled: false, finished: true} without error; unknown IDs are a tool error, and so are in-flight runs started by the shell, by another server, or by this server before a restart. With escalate_after_ms > 0, waits up to that long for the child to exit and sends escalate_signal (default SIGKILL) if it is still running. A pool ID signals the pool supervisor instead: SIGTERM stops scheduling and lets in-flight runs finish, SIGINT additionally cancels them, and anything else (including the SIGKILL escalation default) abandons the pool.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in cancelInput) (*mcpsdk.CallToolResult, cancelOutput, error) {
-		return handleCancel(ctx, reg, in)
+		res, out, err := handleCancel(ctx, reg, in)
+		if errors.Is(err, errNotStartedHere) {
+			err = fmt.Errorf("%w. Run `%s` in a shell instead", err, shellCancelCommand(invocation, in.ID))
+		}
+
+		return res, out, err
 	})
+}
+
+// shellCancelCommand is the shell command that cancels a run this server refuses to. It sets TMPDIR
+// because an agent's shell often has a different one, and would then not find the run.
+func shellCancelCommand(invocation, id string) string {
+	if invocation == "" {
+		invocation = "cg"
+	}
+
+	return fmt.Sprintf("TMPDIR='%s' %s cancel %s", filepath.Dir(model.CaptureRoot()), invocation, id)
 }
 
 func handleCancel(ctx context.Context, reg *runRegistry, in cancelInput) (*mcpsdk.CallToolResult, cancelOutput, error) {
@@ -130,7 +149,7 @@ func cancelUntracked(in cancelInput, out cancelOutput, dir string) (*mcpsdk.Call
 		return nil, out, nil
 	}
 
-	return nil, cancelOutput{}, fmt.Errorf("cannot cancel %s: not started by this server", in.ID)
+	return nil, cancelOutput{}, fmt.Errorf("cannot cancel %s: %w", in.ID, errNotStartedHere)
 }
 
 // handlePoolCancel signals the pool supervisor with sig. The pid is positive on

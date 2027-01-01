@@ -34,7 +34,7 @@ type waitOutput struct {
 func registerWait(s *mcpsdk.Server, reg *runRegistry) {
 	addTool(s, &mcpsdk.Tool{
 		Name:        "cg_wait",
-		Description: "Block until a capture run or pool finishes or timeout_ms elapses. For a run, returns {id, finished: true, ...meta} on completion or {id, finished: false} on timeout. For a pool, returns the same summary as cg_run_many, partial on timeout. A timeout response also carries elapsed_ms and, when earlier runs exist, history. Unknown ID is a tool error.",
+		Description: "Block until a capture run or pool finishes or timeout_ms elapses. For a run, returns {id, finished: true, ...meta} on completion or {id, finished: false} on timeout. For a pool, returns the same summary as cg_run_many, partial on timeout. A timeout response also carries elapsed_ms and, when earlier runs exist, history. Unknown ID is a tool error. If the connection closes during the call, the run or pool keeps going. Once cg is back, call cg_wait again with the same ID.",
 	}, func(ctx context.Context, req *mcpsdk.CallToolRequest, in waitInput) (*mcpsdk.CallToolResult, waitOutput, error) {
 		return handleWait(ctx, req, reg, in)
 	})
