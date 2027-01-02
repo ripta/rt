@@ -987,3 +987,194 @@ func TestSandboxReloadMergeRefusesWhatWouldStopLoading(t *testing.T) {
 		})
 	}
 }
+
+// The anchored nodes sit under tests, which the loader never reads, so nothing checks them at the
+// place they are written.
+var aliasedSandboxTests = []sandboxSchemaTest{
+	{
+		Name:    "an aliased seatbelt block is checked",
+		YAML:    "version: 2\ntests:\n  - &b {profile: /p.sb, already_sandboxed: bogus}\nsandboxes:\n  go: {seatbelt: *b}\n",
+		WantErr: `already_sandboxed "bogus"`,
+	},
+	{
+		Name:    "an unknown key in an aliased seatbelt block is reported",
+		YAML:    "version: 2\ntests:\n  - &b {profile: /p.sb, already_sandboxed: run, prox: x}\nsandboxes:\n  go: {seatbelt: *b}\n",
+		WantErr: `unknown key "prox" in the seatbelt block of sandbox "go"`,
+	},
+	{
+		Name:    "an aliased definition is checked",
+		YAML:    "version: 2\ntests:\n  - &d {seatbelt: {profile: /p.sb, already_sandboxed: run, params: {HOME: /x}}}\nsandboxes:\n  go: *d\n",
+		WantErr: `params key "HOME" is set by cg`,
+	},
+	{
+		Name:    "an unknown key in an aliased definition is reported",
+		YAML:    "version: 2\ntests:\n  - &d {bubblewrap: {}}\nsandboxes:\n  go: *d\n",
+		WantErr: `unknown key "bubblewrap" in sandbox "go"`,
+	},
+	{
+		Name:    "an aliased sandboxes section is checked",
+		YAML:    "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: \"\", already_sandboxed: run}}}\nsandboxes: *s\n",
+		WantErr: "seatbelt needs a profile path",
+	},
+	{
+		Name:    "a definition merged by alias is checked",
+		YAML:    "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: /p.sb}}}\nsandboxes:\n  <<: *s\n",
+		WantErr: `sandbox "go": seatbelt needs already_sandboxed`,
+	},
+	{
+		Name:    "a definition merged by a sequence is checked",
+		YAML:    "version: 2\nsandboxes:\n  <<: [{go: {seatbelt: {profile: \"\", already_sandboxed: run}}}]\n",
+		WantErr: `sandbox "go": seatbelt needs a profile path`,
+	},
+	{
+		Name:    "a definition merged through a second merge is checked",
+		YAML:    "version: 2\ntests:\n  - &a {go: {seatbelt: {profile: /p.sb}}}\n  - &b {<<: *a}\nsandboxes:\n  <<: *b\n",
+		WantErr: `sandbox "go": seatbelt needs already_sandboxed`,
+	},
+	{
+		Name:    "a block inside an inline merge is checked",
+		YAML:    "version: 2\ntests:\n  - &d {seatbelt: {profile: /p.sb}}\nsandboxes:\n  <<: {seatbelt: *d}\n",
+		WantErr: `sandbox "seatbelt": seatbelt needs already_sandboxed`,
+	},
+	{
+		Name:    "an aliased params key cannot name a reserved parameter",
+		YAML:    "version: 2\ntests:\n  - &k HOME\nsandboxes:\n  go: {seatbelt: {profile: /p.sb, already_sandboxed: run, params: {*k : /x}}}\n",
+		WantErr: `params key "HOME" is set by cg`,
+	},
+	{
+		Name:    "an aliased sandbox name must not be empty",
+		YAML:    "version: 2\ntests:\n  - &n \"\"\nsandboxes:\n  *n : {}\n",
+		WantErr: "a sandbox name must not be empty",
+	},
+	{
+		Name:    "a block under an aliased name is not checked against another sandbox",
+		YAML:    "version: 2\ntests:\n  - &go other\nsandboxes:\n  go: {seatbelt: {profile: /p.sb, already_sandboxed: run}}\n  *go : {seatbelt: {profile: /p.sb, already_sandboxed: bogus}}\n",
+		WantErr: `already_sandboxed "bogus"`,
+	},
+	{
+		Name:    "a later alias key that repeats a name is checked too",
+		YAML:    "version: 2\ntests:\n  - &go go\nsandboxes:\n  go: {seatbelt: {profile: /p.sb, already_sandboxed: run}}\n  *go : {seatbelt: {profile: /p.sb, already_sandboxed: bogus}}\n",
+		WantErr: `already_sandboxed "bogus"`,
+	},
+	{
+		Name:    "a merged definition that replaces a number name is checked",
+		YAML:    "version: 2\ntests:\n  - &s {1: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {HOME: /}}}}\nsandboxes:\n  1: {seatbelt: {profile: go.sb, already_sandboxed: run}}\n  <<: *s\n",
+		WantErr: `params key "HOME" is set by cg`,
+	},
+	{
+		Name:    "a merged definition that an explicit name replaces is checked too",
+		YAML:    "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: \"\"}}}\nsandboxes:\n  <<: *s\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run}}\n",
+		WantErr: "seatbelt needs a profile path",
+	},
+	{
+		Name:    "a shared block is not judged by a definition that replaces its name",
+		YAML:    "version: 2\ntests:\n  - &go go\nsandboxes:\n  go: {seatbelt: &x {profile: go.sb, already_sandboxed: bogus}}\n  vet: {seatbelt: *x}\n  *go : {seatbelt: {profile: go.sb, already_sandboxed: run}}\n",
+		WantErr: `already_sandboxed "bogus"`,
+	},
+	{
+		Name: "a valid definition loads under an alias name",
+		YAML: "version: 2\ntests:\n  - &n go\nsandboxes: {a: &d {seatbelt: {profile: go.sb, already_sandboxed: run}}, *n : *d}\n",
+	},
+	{
+		Name: "a valid aliased definition loads under an alias name",
+		YAML: "version: 2\ntests:\n  - &n go\n  - &d {seatbelt: {profile: go.sb, already_sandboxed: run}}\nsandboxes: {*n : *d}\n",
+	},
+	{
+		Name: "a valid inline definition loads under an alias name",
+		YAML: "version: 2\ntests:\n  - &n go\nsandboxes:\n  *n : {seatbelt: {profile: go.sb, already_sandboxed: run}}\n",
+	},
+	{
+		Name:    "a binary params key cannot name a reserved parameter",
+		YAML:    "version: 2\nsandboxes:\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {!!binary UFJPSkVDVF9QQVRI: /}}}\n",
+		WantErr: `params key "PROJECT_PATH" is set by cg`,
+	},
+	{
+		Name:    "a null name cannot hold a seatbelt block",
+		YAML:    "version: 2\nsandboxes:\n  ~: {seatbelt: {profile: go.sb, already_sandboxed: run}}\n",
+		WantErr: "a sandbox name must not be null",
+	},
+	{Name: "a null name with no block loads", YAML: "version: 2\nsandboxes: {~: {}}\n"},
+	{
+		Name:    "an overridden definition that is not a mapping is refused",
+		YAML:    "version: 2\ntests:\n  - &s {go: 5}\nsandboxes:\n  <<: *s\n  go: {}\n",
+		WantErr: `sandbox "go" must be a mapping`,
+	},
+	{
+		Name:    "an overridden seatbelt block that is not a mapping is refused",
+		YAML:    "version: 2\ntests:\n  - &s {go: {seatbelt: [x]}}\nsandboxes:\n  <<: *s\n  go: {}\n",
+		WantErr: `sandbox "go": seatbelt must be a mapping`,
+	},
+	{
+		Name:    "an alias key that reads as another key is refused",
+		YAML:    "version: 2\ntests:\n  - &mode sandboxes\n*mode : {go: {seatbelt: {profile: \"\"}}}\n",
+		WantErr: `key *mode in the rules file stands for "sandboxes"`,
+	},
+	{
+		Name:    "an alias key cannot hide params in a seatbelt block",
+		YAML:    "version: 2\ntests:\n  - &proxy params\nsandboxes:\n  go: {seatbelt: {profile: /p.sb, already_sandboxed: run, *proxy : {HOME: /x}}}\n",
+		WantErr: `key *proxy in the seatbelt block of sandbox "go" stands for "params"`,
+	},
+	{
+		Name:    "a version 1 file may not merge in sandboxes",
+		YAML:    "version: 1\nbase: &b\n  sandboxes: {go: {seatbelt: {profile: /p.sb}}}\n<<: *b\n",
+		WantErr: "version: 2",
+	},
+	{
+		Name:    "a version 1 rule may not merge in a sandbox",
+		YAML:    "version: 1\nbase: &b {sandbox: go}\nallow:\n  - {prefix: [go], <<: *b}\n",
+		WantErr: "version: 2",
+	},
+	{
+		Name: "a valid definition and block load through aliases",
+		YAML: "version: 2\nsandboxes:\n  go: &d\n    seatbelt: &b {profile: go.sb, already_sandboxed: &w run, params: {A: \"1\"}}\n  vet: *d\n  fmt: {seatbelt: *b}\n  doc: {seatbelt: {profile: go.sb, already_sandboxed: *w}}\n",
+	},
+	{
+		Name: "a valid aliased section loads",
+		YAML: "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: go.sb, already_sandboxed: run}}}\nsandboxes: *s\n",
+	},
+	{
+		Name: "valid definitions load through a merge",
+		YAML: "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: go.sb, already_sandboxed: run}}}\nsandboxes:\n  <<: *s\n",
+	},
+}
+
+func TestAliasedSandboxes(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range aliasedSandboxTests {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+
+			_, _, err := ParseDocument([]byte(test.YAML))
+
+			switch {
+			case test.WantErr == "":
+				if err != nil {
+					t.Errorf("ParseDocument: %v", err)
+				}
+			case err == nil || !strings.Contains(err.Error(), test.WantErr):
+				t.Errorf("ParseDocument error = %v, want it to contain %q", err, test.WantErr)
+			}
+		})
+	}
+}
+
+// Catches a check that repeats for every reference to a shared definition, which would report one
+// fault once per alias and multiply the work on a hostile file.
+func TestAliasedSandboxesCheckedOnce(t *testing.T) {
+	t.Parallel()
+
+	raw := "version: 2\nsandboxes:\n  a: &d {bubblewrap: {}, seatbelt: {profile: p.sb, already_sandboxed: bogus}}\n" +
+		"  b: *d\n  c: *d\n  <<: [{e: *d}, {f: *d}]\n"
+
+	_, _, err := ParseDocument([]byte(raw))
+	if err == nil {
+		t.Fatal("ParseDocument: no error")
+	}
+
+	for _, want := range []string{`unknown key "bubblewrap"`, `already_sandboxed "bogus"`} {
+		if got := strings.Count(err.Error(), want); got != 1 {
+			t.Errorf("%q reported %d times, want 1: %v", want, got, err)
+		}
+	}
+}

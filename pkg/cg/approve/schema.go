@@ -76,9 +76,11 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 
 	if doc.Version >= 2 {
 		errs = append(errs, strictKeys(root)...)
-		errs = append(errs, validateSandboxes(root, doc)...)
+		errs = append(errs, validateSandboxes(root)...)
 	} else if sandboxes := findMapValue(root, "sandboxes"); sandboxes != nil {
 		errs = append(errs, fmt.Errorf("line %d: %w", sandboxes.Line, ErrSandboxNeedsV2))
+	} else if doc.Sandboxes != nil {
+		errs = append(errs, fmt.Errorf("a merge or an alias key brings in sandboxes: %w", ErrSandboxNeedsV2))
 	}
 
 	switch doc.Mode {
@@ -181,7 +183,8 @@ func validateRule(entry *yaml.Node, rule *Rule, section ruleSection, version int
 		return fmt.Errorf("line %d: %w", line, ErrAsBasenameOnTokens)
 	}
 
-	if hasSandbox {
+	// A version 1 rule can also take sandbox from a merge, which leaves no key of that name.
+	if hasSandbox || (version < 2 && rule.Sandbox != "") {
 		switch {
 		case version < 2:
 			return fmt.Errorf("line %d: %w", line, ErrSandboxNeedsV2)
