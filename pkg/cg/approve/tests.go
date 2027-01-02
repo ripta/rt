@@ -45,8 +45,6 @@ const (
 // No real command line comes near the cap.
 const MaxShellTestBytes = 4096
 
-var testEntryKeys = []string{"command", "shell", "cwd", "env", "expect", "sandbox"}
-
 // ParseTests reads the tests section of a rules file's bytes. It validates every entry and reports
 // each problem with its line, so a caller sees them all at once.
 //
@@ -97,8 +95,10 @@ func parseTestEntry(item *yaml.Node) (TestEntry, []error) {
 		errs = append(errs, fmt.Errorf("line %d: %s", line, fmt.Sprintf(format, args...)))
 	}
 
+	known := isKeyOf(placeTest)
+
 	for i := 0; i+1 < len(item.Content); i += 2 {
-		if key := item.Content[i]; !slices.Contains(testEntryKeys, key.Value) {
+		if key := item.Content[i]; !known(key.Value) {
 			fail(key.Line, "unknown key %q in a test", key.Value)
 		}
 	}

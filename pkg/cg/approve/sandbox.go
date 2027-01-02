@@ -340,19 +340,9 @@ func strictKeys(root *yaml.Node) []error {
 		}
 	}
 
-	in := func(names ...string) func(string) bool {
-		return func(k string) bool { return slices.Contains(names, k) }
-	}
+	check(root, "the rules file", isKeyOf(placeRoot))
 
-	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes", "tests"))
-
-	isRuleKey := func(k string) bool {
-		if _, ok := ruleKindKeys[k]; ok {
-			return true
-		}
-
-		return slices.Contains([]string{"as_basename", "message", "permit_unsafe_envs", "sandbox"}, k)
-	}
+	isRuleKey := isKeyOf(placeRule)
 
 	for _, section := range []string{"deny", "allow", "restrict"} {
 		seq := findMapValue(root, section)
@@ -365,9 +355,8 @@ func strictKeys(root *yaml.Node) []error {
 	for i := 0; sandboxes != nil && sandboxes.Kind == yaml.MappingNode && i+1 < len(sandboxes.Content); i += 2 {
 		name, def := sandboxes.Content[i].Value, sandboxes.Content[i+1]
 
-		check(def, fmt.Sprintf("sandbox %q", name), in("seatbelt"))
-		check(findMapValue(def, "seatbelt"), fmt.Sprintf("the seatbelt block of sandbox %q", name),
-			in("profile", "already_sandboxed", "proxy", "params"))
+		check(def, fmt.Sprintf("sandbox %q", name), isKeyOf(placeSandbox))
+		check(findMapValue(def, "seatbelt"), fmt.Sprintf("the seatbelt block of sandbox %q", name), isKeyOf(placeSeatbelt))
 	}
 
 	return errs

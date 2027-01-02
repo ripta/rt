@@ -12,13 +12,7 @@ import (
 
 // ruleKindKeys are the five mutually exclusive rule-kind keys. Exactly one must
 // appear in each allow/deny/restrict entry.
-var ruleKindKeys = map[string]RuleKind{
-	"exact":   KindExact,
-	"prefix":  KindPrefix,
-	"wrapper": KindWrapper,
-	"glob":    KindGlob,
-	"regex":   KindRegex,
-}
+var ruleKindKeys = ruleKinds()
 
 // ruleSection identifies which top-level sequence a rule belongs to. It drives
 // the field constraints: message is valid on deny and restrict, permit_unsafe_envs
