@@ -122,7 +122,7 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 	switch opts.Output {
 	case "text", "json":
 	default:
-		fmt.Fprintf(cmd.ErrOrStderr(), "unsupported --output value: %q (supported: text, json)\n", opts.Output)
+		fmt.Fprintf(textErr(cmd), "unsupported --output value: %q (supported: text, json)\n", opts.Output)
 		return &model.ExitError{Code: 2}
 	}
 
@@ -133,7 +133,7 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 
 	store, err := approve.Load(approve.LoadOptions{ProjectFiles: opts.ProjectConfig})
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "loading approval rules: %v\n", err)
+		fmt.Fprintf(textErr(cmd), "loading approval rules: %v\n", err)
 		return &model.ExitError{Code: 2}
 	}
 
@@ -170,15 +170,15 @@ func (opts *checkOptions) run(cmd *cobra.Command, args []string) error {
 		}
 	} else {
 		if opts.Shell {
-			writeCheckShellText(cmd.OutOrStdout(), shellSrc, commands, verdicts, explained, results, store.Project.Path)
+			writeCheckShellText(textOut(cmd), shellSrc, commands, verdicts, explained, results, store.Project.Path)
 		} else {
-			writeCheckText(cmd.OutOrStdout(), commands[0], verdicts[0], explained[0], results[0].Sandbox, store.Project.Path)
+			writeCheckText(textOut(cmd), commands[0], verdicts[0], explained[0], results[0].Sandbox, store.Project.Path)
 		}
 
-		writeRulesPointer(cmd.OutOrStdout(), rulesHelpCommand(cmd), verdicts)
+		writeRulesPointer(textOut(cmd), rulesHelpCommand(cmd), verdicts)
 
 		for _, warning := range warnings {
-			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+			fmt.Fprintf(textErr(cmd), "warning: %s\n", warning)
 		}
 	}
 
@@ -206,18 +206,18 @@ func (opts *checkOptions) resolveCommands(cmd *cobra.Command, args []string) (co
 	}
 
 	if len(args) != 1 {
-		fmt.Fprintln(cmd.ErrOrStderr(), "--shell takes exactly one argument: the shell command string, e.g. cg check --shell -- 'git status && git branch'")
+		fmt.Fprintln(textErr(cmd), "--shell takes exactly one argument: the shell command string, e.g. cg check --shell -- 'git status && git branch'")
 		return nil, "", &model.ExitError{Code: 2}
 	}
 	shellSrc = args[0]
 
 	commands, parseErr := approve.ShellCommands(shellSrc)
 	if parseErr != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "parsing shell command: %v\n", parseErr)
+		fmt.Fprintf(textErr(cmd), "parsing shell command: %v\n", parseErr)
 		return nil, "", &model.ExitError{Code: 2}
 	}
 	if len(commands) == 0 {
-		fmt.Fprintln(cmd.ErrOrStderr(), "no command found in shell string")
+		fmt.Fprintln(textErr(cmd), "no command found in shell string")
 		return nil, "", &model.ExitError{Code: 2}
 	}
 

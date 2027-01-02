@@ -178,7 +178,7 @@ func NewRuleCommand() *cobra.Command {
 
 // usageError reports a bad invocation on stderr and returns exit code 2.
 func usageError(cmd *cobra.Command, format string, args ...any) error {
-	fmt.Fprintf(cmd.ErrOrStderr(), format+"\n", args...)
+	fmt.Fprintf(textErr(cmd), format+"\n", args...)
 
 	return &model.ExitError{Code: 2}
 }
@@ -434,7 +434,7 @@ func (opts *ruleListOptions) run(cmd *cobra.Command) error {
 		return writeJSON(cmd.OutOrStdout(), res)
 	}
 
-	writeRuleListText(cmd.OutOrStdout(), store, files, listed)
+	writeRuleListText(textOut(cmd), store, files, listed)
 
 	return nil
 }
@@ -596,7 +596,7 @@ func reportRuleWrite(cmd *cobra.Command, output, layer string, section approve.S
 		})
 	}
 
-	out := cmd.OutOrStdout()
+	out := textOut(cmd)
 	fmt.Fprintf(out, "%s: %s %s%s\n", res.Outcome, section, rule.String(), ruleFieldsText(&rule))
 	fmt.Fprintf(out, "%s: %s\n", layer, res.Path)
 
@@ -609,7 +609,7 @@ func reportRuleWrite(cmd *cobra.Command, output, layer string, section approve.S
 	}
 
 	for _, warning := range warnings {
-		fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s\n", warning)
+		fmt.Fprintf(textErr(cmd), "warning: %s\n", warning)
 	}
 
 	return nil
@@ -660,10 +660,10 @@ func reportRuleRefusal(cmd *cobra.Command, output, layer, path string, section a
 		return &model.ExitError{Code: 1}
 	}
 
-	fmt.Fprintf(cmd.ErrOrStderr(), "cannot %s rule: %v\n", verb, err)
-	fmt.Fprintf(cmd.ErrOrStderr(), "%s: %s\n", layer, path)
+	fmt.Fprintf(textErr(cmd), "cannot %s rule: %v\n", verb, err)
+	fmt.Fprintf(textErr(cmd), "%s: %s\n", layer, path)
 	for _, hint := range hints {
-		fmt.Fprintf(cmd.ErrOrStderr(), "%s\n", hint)
+		fmt.Fprintf(textErr(cmd), "%s\n", hint)
 	}
 
 	return &model.ExitError{Code: 1}
