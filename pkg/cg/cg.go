@@ -60,6 +60,7 @@ func NewCommand() *cobra.Command {
 	c.AddCommand(mcp.NewCommand())
 	c.AddCommand(approvecmd.NewCheckCommand())
 	c.AddCommand(approvecmd.NewLintCommand())
+	c.AddCommand(approvecmd.NewSchemaCommand())
 	c.AddCommand(approvecmd.NewRuleCommand())
 	c.AddCommand(session.NewCommand(rt.README))
 	c.AddCommand(newRulesHelpCommand())
