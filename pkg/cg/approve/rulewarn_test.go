@@ -143,3 +143,38 @@ func TestPatternQuotesAmbiguousTokens(t *testing.T) {
 		})
 	}
 }
+
+type printableTokenTest struct {
+	Name  string
+	Token string
+	Want  string
+}
+
+var printableTokenTests = []printableTokenTest{
+	{Name: "a terminal escape is quoted", Token: "a\x1bc", Want: `["a\x1bc"]`},
+	{Name: "a bell is quoted", Token: "a\a", Want: `["a\a"]`},
+	{Name: "a carriage return is quoted", Token: "a\rb", Want: `["a\rb"]`},
+	{Name: "a delete is quoted", Token: "a\x7f", Want: `["a\x7f"]`},
+	{Name: "a C1 control is quoted", Token: "a\u009b", Want: `["a\u009b"]`},
+	{Name: "a bidi override is quoted", Token: "a\u202eb", Want: `["a\u202eb"]`},
+	{Name: "a no-break space is quoted", Token: "a\u00a0b", Want: `["a\u00a0b"]`},
+	{Name: "invalid UTF-8 is quoted", Token: "a\x9b", Want: `["a\x9b"]`},
+	{Name: "printable non-ASCII stays bare", Token: "naïve/日本", Want: "[naïve/日本]"},
+	{Name: "a written replacement character stays bare", Token: "a\ufffd", Want: "[a\ufffd]"},
+	{Name: "a backslash stays bare", Token: `a\b`, Want: `[a\b]`},
+}
+
+func TestPatternQuotesUnprintableTokens(t *testing.T) {
+	t.Parallel()
+
+	for _, test := range printableTokenTests {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+
+			rule := NewRule(KindPrefix, []string{test.Token}, "")
+			if got := rule.Pattern(); got != test.Want {
+				t.Errorf("Pattern() = %q, want %q", got, test.Want)
+			}
+		})
+	}
+}

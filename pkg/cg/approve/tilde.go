@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
@@ -84,7 +85,13 @@ func (e *UnresolvedUserError) Error() string {
 			e.Token, e.User)
 	}
 
-	return fmt.Sprintf("cannot expand %q: looking up user %q: %v. Spell the path absolutely.", e.Token, e.User, e.Err)
+	// The user database's error may repeat the name as the rules file wrote it.
+	reason := fmt.Sprint(e.Err)
+	if !printable(reason) {
+		reason = strconv.Quote(reason)
+	}
+
+	return fmt.Sprintf("cannot expand %q: looking up user %q: %s. Spell the path absolutely.", e.Token, e.User, reason)
 }
 
 func (e *UnresolvedUserError) Unwrap() error { return e.Err }

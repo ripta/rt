@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // WarningKind classifies a rule warning. Warnings never stop a file from loading.
@@ -321,16 +323,25 @@ func (r *Rule) Pattern() string {
 
 // renderTokens renders argv tokens as a bracketed list. A token that is empty, or holds a space, a
 // comma, a bracket, or a quote, is shown quoted, so `[git status]` as one token never reads as two.
+//
+// So is a token that is not plainly printable. A rules file may come with a cloned repository, and a
+// raw control character in it would reach the terminal.
 func renderTokens(tokens []string) string {
 	parts := make([]string, len(tokens))
 	for i, token := range tokens {
 		parts[i] = token
-		if token == "" || strings.ContainsAny(token, " \t\n,[]\"'") {
+		if token == "" || strings.ContainsAny(token, " ,[]\"'") || !printable(token) {
 			parts[i] = strconv.Quote(token)
 		}
 	}
 
 	return "[" + strings.Join(parts, ", ") + "]"
+}
+
+// printable reports whether s is valid UTF-8 that holds only printable characters. The only space it
+// takes is the ASCII one.
+func printable(s string) bool {
+	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
 // WarningMessages reduces warnings to their text, for the output formats that show only the text.
