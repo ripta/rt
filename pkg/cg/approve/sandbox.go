@@ -378,6 +378,12 @@ func validateParams(name string, params *yaml.Node) []error {
 	for i := 0; i+1 < len(params.Content); i += 2 {
 		key, value := params.Content[i], params.Content[i+1]
 
+		// The decoder drops an entry with a null key, so its value would be ignored in silence.
+		if written := resolveAlias(key); written.ShortTag() == "!!null" {
+			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q is null, and a parameter needs a name", key.Line, name, written.Value))
+			continue
+		}
+
 		// A key is judged both as written and as the parameter the decoder takes from it. The two
 		// differ for an alias and for a !!binary scalar. A key that does not decode is judged as
 		// written, and the typed decode refuses it.
@@ -462,10 +468,10 @@ func strictKeys(root *yaml.Node) []error {
 
 	isRuleKey := isKeyOf(placeRule)
 
-	for _, section := range []string{"deny", "allow", "restrict"} {
-		seq := findMapValue(root, section)
+	for _, section := range ruleSectionNames {
+		seq := findMapValue(root, section.key)
 		for i := 0; seq != nil && seq.Kind == yaml.SequenceNode && i < len(seq.Content); i++ {
-			check(seq.Content[i], "a "+section+" rule", isRuleKey)
+			check(seq.Content[i], section.noun, isRuleKey)
 		}
 	}
 

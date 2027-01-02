@@ -32,6 +32,19 @@ type formatKey struct {
 	kind   RuleKind
 }
 
+// ruleSectionName is the key of a rule sequence, and how a message names one of its rules.
+type ruleSectionName struct {
+	key, noun string
+	section   ruleSection
+}
+
+// ruleSectionNames is in the order that decides which rule a shared mapping is reported under.
+var ruleSectionNames = []ruleSectionName{
+	{key: "deny", noun: "a deny rule", section: sectionDeny},
+	{key: "allow", noun: "an allow rule", section: sectionAllow},
+	{key: "restrict", noun: "a restrict rule", section: sectionRestrict},
+}
+
 var (
 	allSections    = []ruleSection{sectionDeny, sectionAllow, sectionRestrict}
 	allowSection   = []ruleSection{sectionAllow}

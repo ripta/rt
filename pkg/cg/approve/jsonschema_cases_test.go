@@ -72,10 +72,12 @@ const (
 	ruleShellSandbox = "a test with sandbox whose shell string runs several commands"
 	ruleAliases      = "aliases that contain themselves or expand too far"
 	ruleBinaryParam  = "a !!binary params key that decodes to a name cg refuses"
+	ruleNullParam    = "a null as a params key"
 
 	ruleUnknownV1 = "an unknown key in a version 1 file"
 	ruleSecondDoc = "a second document"
 	ruleMergeV1   = "a merge key in a version 1 file"
+	ruleBinary    = "a !!binary value"
 )
 
 // schemaCases lists the rules files that run through the schema, the loader, and the tests parser.
@@ -338,9 +340,12 @@ var lintOnlyCases = []schemaCase{
 	{Name: "a shell test of a comment", YAML: oneTest + "{shell: '# nothing', expect: run}\n", Verdict: lintOnly, Rule: ruleShellEmpty},
 	{Name: "a shell over the limit in bytes", YAML: oneTest + "{shell: echo " + strings.Repeat("é", MaxShellTestBytes/2) + ", expect: run}\n", Verdict: lintOnly, Rule: ruleShellLong},
 	{Name: "a sandbox test of two shell commands", YAML: oneTest + "{shell: make; make, sandbox: go, expect: run}\n", Verdict: lintOnly, Rule: ruleShellSandbox},
+	{Name: "a tilde as a param key", YAML: seatbeltOpen + "params: {~: \"1\"}}}}\n", Verdict: lintOnly, Rule: ruleNullParam},
+	{Name: "a null as a param key", YAML: seatbeltOpen + "params: {null: \"1\"}}}}\n", Verdict: lintOnly, Rule: ruleNullParam},
 }
 
 var stricterCases = []schemaCase{
 	{Name: "a second document with no version", YAML: v1 + "---\nallow: []\n", Verdict: stricter, Rule: ruleSecondDoc},
 	{Name: "a version 1 merge key", YAML: v1 + "allow: [{prefix: [make], <<: {message: x}}]\n", Verdict: stricter, Rule: ruleMergeV1},
+	{Name: "a binary value", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: !!binary cnVu}}}\n", Verdict: stricter, Rule: ruleBinary},
 }

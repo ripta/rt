@@ -16,12 +16,6 @@ const draft07 = "http://json-schema.org/draft-07/schema#"
 // property so that an editor does not offer it as a completion.
 const mergeKeyPattern = "^<<$"
 
-var ruleSectionKeys = map[string]ruleSection{
-	"deny":     sectionDeny,
-	"allow":    sectionAllow,
-	"restrict": sectionRestrict,
-}
-
 // RulesSchemaJSON returns a draft-07 JSON Schema of the rules file format, as indented JSON.
 //
 // The schema follows the loader, so that a file that loads passes it. It is stricter on unknown keys
@@ -114,8 +108,10 @@ func unhandledKey(name string) error {
 }
 
 func rootValueSchema(name string) (*jsonschema.Schema, error) {
-	if section, ok := ruleSectionKeys[name]; ok {
-		return sectionSchema(section)
+	for _, section := range ruleSectionNames {
+		if section.key == name {
+			return sectionSchema(section.section)
+		}
 	}
 
 	switch name {
@@ -396,14 +392,14 @@ func versionGates() ([]*jsonschema.Schema, error) {
 			case placeRoot:
 				gated[key.name] = refuseAll()
 			case placeRule:
-				for name, section := range ruleSectionKeys {
-					if !slices.Contains(key.sections, section) {
+				for _, section := range ruleSectionNames {
+					if !slices.Contains(key.sections, section.section) {
 						continue
 					}
-					if ruleKeys[name] == nil {
-						ruleKeys[name] = map[string]*jsonschema.Schema{}
+					if ruleKeys[section.key] == nil {
+						ruleKeys[section.key] = map[string]*jsonschema.Schema{}
 					}
-					ruleKeys[name][key.name] = refuseAll()
+					ruleKeys[section.key][key.name] = refuseAll()
 				}
 			}
 		}

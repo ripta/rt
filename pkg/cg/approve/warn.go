@@ -77,15 +77,6 @@ type versionHeader struct {
 	Version int `yaml:"version"`
 }
 
-// sectionNoun is a rule sequence's key, and how a message names one of its rules.
-type sectionNoun struct{ key, noun string }
-
-var ruleSectionNouns = []sectionNoun{
-	{key: "deny", noun: "a deny rule"},
-	{key: "allow", noun: "an allow rule"},
-	{key: "restrict", noun: "a restrict rule"},
-}
-
 // unknownKeyWarnings reports each key of a version 1 file that cg does not know, among the root keys
 // and the rule keys. Later versions refuse such a key at load.
 //
@@ -139,7 +130,7 @@ func unknownKeyWarnings(raw []byte) []Warning {
 
 	seen := map[*yaml.Node]bool{}
 
-	for _, section := range ruleSectionNouns {
+	for _, section := range ruleSectionNames {
 		for _, rule := range sectionRules(sections[section.key], seen) {
 			walkMapping(rule, seen, func(key, _ *yaml.Node) { check(key, section.noun, isRuleKey) })
 		}

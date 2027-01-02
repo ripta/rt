@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -277,5 +278,69 @@ func TestFormatKeysHaveDescriptions(t *testing.T) {
 		if strings.TrimSpace(key.desc) == "" {
 			t.Errorf("key %q at place %d has no description", key.name, key.place)
 		}
+	}
+}
+
+type versionNameTest struct {
+	Name string
+	Text func(t *testing.T) string
+	// Before is what the text says ahead of the versions.
+	Before string
+}
+
+var versionNameTests = []versionNameTest{
+	{Name: "the version key's description", Text: versionDescription},
+	{Name: "ErrUnknownVersion", Text: func(*testing.T) string { return ErrUnknownVersion.Error() }},
+	{Name: "the rules reference", Text: plainReference, Before: "declares version: "},
+}
+
+func versionDescription(t *testing.T) string {
+	t.Helper()
+
+	for _, key := range formatKeys {
+		if key.place == placeRoot && key.name == "version" {
+			return key.desc
+		}
+	}
+
+	t.Fatal("the key table has no version key")
+
+	return ""
+}
+
+// plainReference is the rules reference on one line, without its backticks.
+func plainReference(t *testing.T) string {
+	t.Helper()
+
+	return strings.Join(strings.Fields(strings.ReplaceAll(rulesReference(t), "`", "")), " ")
+}
+
+// Catches a new version that the text naming the versions does not follow.
+func TestAcceptedVersionsAreNamed(t *testing.T) {
+	t.Parallel()
+
+	var accepted []string
+
+	for version := range guardedVersion + 3 {
+		if _, _, err := ParseDocument(fmt.Appendf(nil, "version: %d\n", version)); err == nil {
+			accepted = append(accepted, strconv.Itoa(version))
+		}
+	}
+
+	if len(accepted) < 2 {
+		t.Fatalf("accepted versions = %v, want at least two", accepted)
+	}
+
+	last := len(accepted) - 1
+	named := strings.Join(accepted[:last], ", ") + ", or " + accepted[last]
+
+	for _, test := range versionNameTests {
+		t.Run(test.Name, func(t *testing.T) {
+			t.Parallel()
+
+			if text, want := test.Text(t), test.Before+named; !strings.Contains(text, want) {
+				t.Errorf("%q does not hold %q", text, want)
+			}
+		})
 	}
 }

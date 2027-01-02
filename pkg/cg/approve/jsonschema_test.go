@@ -384,9 +384,9 @@ func keyPaths(key formatKey) [][]string {
 		return [][]string{{"properties"}}
 	case placeRule:
 		var paths [][]string
-		for name, section := range ruleSectionKeys {
-			if slices.Contains(key.sections, section) {
-				paths = append(paths, []string{"properties", name, "items", "properties"})
+		for _, section := range ruleSectionNames {
+			if slices.Contains(key.sections, section.section) {
+				paths = append(paths, []string{"properties", section.key, "items", "properties"})
 			}
 		}
 

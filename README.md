@@ -2064,6 +2064,7 @@ Only `cg lint` finds these:
   - A date as a `params` value. Quote it.
   - A `!!binary` params key that decodes to a name cg refuses. Such a name is reserved, is empty,
     or holds `=`.
+  - A null as a `params` key. A key written as `~` or `null` is one. Quote it to use it as a name.
 - Tests
   - A shell test that does not parse.
   - A shell test that holds no command.

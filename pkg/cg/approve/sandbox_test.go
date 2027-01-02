@@ -149,7 +149,7 @@ var sandboxSchemaTests = []sandboxSchemaTest{
 	{
 		Name:    "a version 2 file rejects a typo in a rule with its line",
 		YAML:    "version: 2\nallow:\n  - prefix: [go]\n    sanbox: go\n",
-		WantErr: `line 4: unknown key "sanbox" in a allow rule`,
+		WantErr: `line 4: unknown key "sanbox" in an allow rule`,
 	},
 	{
 		Name:    "a version 2 file rejects an unknown key in a sandbox",
@@ -1135,6 +1135,21 @@ var aliasedSandboxTests = []sandboxSchemaTest{
 	{
 		Name: "valid definitions load through a merge",
 		YAML: "version: 2\ntests:\n  - &s {go: {seatbelt: {profile: go.sb, already_sandboxed: run}}}\nsandboxes:\n  <<: *s\n",
+	},
+	{
+		Name:    "a params key written as a tilde is refused as a null",
+		YAML:    "version: 2\nsandboxes:\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {~: \"1\"}}}\n",
+		WantErr: `line 3: sandbox "go": params key "~" is null`,
+	},
+	{
+		Name:    "a params key written as null is refused as a null",
+		YAML:    "version: 2\nsandboxes:\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {null: \"1\"}}}\n",
+		WantErr: `params key "null" is null`,
+	},
+	{
+		Name:    "an alias of a null is refused as a null params key",
+		YAML:    "version: 2\ntests:\n  - &n ~\nsandboxes:\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {*n : \"1\"}}}\n",
+		WantErr: `params key "~" is null`,
 	},
 }
 
