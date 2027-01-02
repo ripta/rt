@@ -133,13 +133,15 @@ var unknownKeyTests = []unknownKeyTest{
 		Fails: true,
 	},
 	{
-		Name: "a !!binary key that decodes to a known key",
-		YAML: "version: 1\ndeny:\n  - {prefix: [a], !!binary bWVzc2FnZQ==: x}\n",
+		Name:  "a !!binary key that decodes to a known key",
+		YAML:  "version: 1\ndeny:\n  - {prefix: [a], !!binary bWVzc2FnZQ==: x}\n",
+		Fails: true,
 	},
 	{
-		Name: "a !!binary key that decodes to an unknown key",
-		YAML: "version: 1\ndeny:\n  - {prefix: [a], !!binary bWVzYWdl: x}\n",
-		Want: []string{unknownKeyMessage(3, "mesage", denyNoun)},
+		Name:  "a !!binary key that decodes to an unknown key",
+		YAML:  "version: 1\ndeny:\n  - {prefix: [a], !!binary bWVzYWdl: x}\n",
+		Want:  []string{unknownKeyMessage(3, "mesage", denyNoun)},
+		Fails: true,
 	},
 	{
 		Name: "a key with a terminal escape",

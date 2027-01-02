@@ -386,15 +386,8 @@ func validateParams(name string, params *yaml.Node) []error {
 			continue
 		}
 
-		// A key is judged both as written and as the parameter the decoder takes from it. The two
-		// differ for an alias and for a !!binary scalar. A key that does not decode is judged as
-		// written, and the typed decode refuses it.
-		var decoded string
-		if err := key.Decode(&decoded); err != nil {
-			decoded = key.Value
-		}
-
-		for _, param := range slices.Compact([]string{key.Value, decoded}) {
+		// An alias key is judged both as written and as the name it stands for.
+		for _, param := range slices.Compact([]string{key.Value, resolveAlias(key).Value}) {
 			switch {
 			case param == "" || strings.Contains(param, "="):
 				errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s must be a non-empty name without '='", key.Line, name, quoteName(param)))

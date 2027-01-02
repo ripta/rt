@@ -77,6 +77,8 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 
 	root := rootMapping(node)
 
+	errs = append(errs, refuseBinaryTags(root)...)
+
 	if doc.Version >= 2 {
 		errs = append(errs, strictKeys(root)...)
 		errs = append(errs, validateSandboxes(root)...)
@@ -97,6 +99,54 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 	errs = append(errs, validateEntries(findMapValue(root, "restrict"), doc.Restrict, sectionRestrict, doc.Version, env)...)
 
 	return errors.Join(errs...)
+}
+
+// refuseBinaryTags reports each !!binary value in the document. The decoder would read the encoded
+// text, while a JSON Schema in an editor sees only the encoding.
+//
+// The value of the tests key is left to ParseTests, since a malformed test must not stop a server. A
+// value there that the rest of the file names through an alias is still reported.
+func refuseBinaryTags(root *yaml.Node) []error {
+	if root == nil {
+		return nil
+	}
+
+	var errs []error
+
+	seen := map[*yaml.Node]bool{}
+
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+
+		errs = append(errs, binaryTagErrors(key, seen)...)
+		if resolveAlias(key).Value != "tests" {
+			errs = append(errs, binaryTagErrors(value, seen)...)
+		}
+	}
+
+	return errs
+}
+
+// binaryTagErrors reports each !!binary node under n, following aliases. Each node is visited once, so
+// a cycle ends and a repeated alias costs no extra work.
+func binaryTagErrors(n *yaml.Node, seen map[*yaml.Node]bool) []error {
+	n = resolveAlias(n)
+	if n == nil || seen[n] {
+		return nil
+	}
+	seen[n] = true
+
+	var errs []error
+
+	if n.ShortTag() == "!!binary" {
+		errs = append(errs, fmt.Errorf("line %d: %w", n.Line, ErrBinaryTag))
+	}
+
+	for _, child := range n.Content {
+		errs = append(errs, binaryTagErrors(child, seen)...)
+	}
+
+	return errs
 }
 
 // validateEntries validates each entry in a deny, allow, or restrict sequence,

@@ -313,6 +313,7 @@ var loaderErrors = map[string]error{
 	"ErrAsBasenameOnTokens": ErrAsBasenameOnTokens,
 	"ErrWrapperNotOnAllow":  ErrWrapperNotOnAllow,
 	"ErrDashFirstToken":     ErrDashFirstToken,
+	"ErrBinaryTag":          ErrBinaryTag,
 	"ErrSandboxNeedsV2":     ErrSandboxNeedsV2,
 	"ErrSandboxNotOnPlain":  ErrSandboxNotOnPlain,
 	"ErrSandboxEmptyName":   ErrSandboxEmptyName,

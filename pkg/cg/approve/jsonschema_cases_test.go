@@ -71,7 +71,6 @@ const (
 	ruleShellLong    = "a shell test over 4096 bytes but not over 4096 characters"
 	ruleShellSandbox = "a test with sandbox whose shell string runs several commands"
 	ruleAliases      = "aliases that contain themselves or expand too far"
-	ruleBinaryParam  = "a !!binary params key that decodes to a name cg refuses"
 	ruleNullParam    = "a null as a params key"
 
 	ruleUnknownV1 = "an unknown key in a version 1 file"
@@ -230,6 +229,7 @@ var sandboxCases = []schemaCase{
 	{Name: "a scalar as a definition", YAML: v2 + "sandboxes: {go: 5}\n", Verdict: rejected},
 	{Name: "no profile", YAML: v2 + "sandboxes: {go: {seatbelt: {already_sandboxed: run}}}\n", Verdict: rejected},
 	{Name: "an empty profile", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: \"\", already_sandboxed: run}}}\n", Verdict: rejected},
+	{Name: "a binary already_sandboxed", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: !!binary cnVu}}}\n", Verdict: rejected, Err: ErrBinaryTag},
 	{Name: "no already_sandboxed", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb}}}\n", Verdict: rejected},
 	{Name: "a null already_sandboxed", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: ~}}}\n", Verdict: rejected},
 	{Name: "an unknown already_sandboxed", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: maybe}}}\n", Verdict: rejected},
@@ -319,9 +319,9 @@ var lintOnlyCases = []schemaCase{
 	{Name: "a blank cwd", YAML: v1 + "tests:\n  - command: [make]\n    cwd:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
 	{Name: "a blank sandbox in a test", YAML: v1 + "tests:\n  - command: [make]\n    sandbox:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
 	{Name: "a blank shell", YAML: v1 + "tests:\n  - shell:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
-	{Name: "a reserved param in binary", YAML: seatbeltOpen + "params: {!!binary UFJPSkVDVF9QQVRI: /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
-	{Name: "a binary param key with an equals sign", YAML: seatbeltOpen + "params: {!!binary QT1C: /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
-	{Name: "a binary param key that is empty", YAML: seatbeltOpen + "params: {!!binary \" \": /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
+	{Name: "a reserved param in binary", YAML: seatbeltOpen + "params: {!!binary UFJPSkVDVF9QQVRI: /x}}}}\n", Verdict: lintOnly, Rule: ruleBinary, Err: ErrBinaryTag},
+	{Name: "a binary rule token", YAML: v1 + "allow: [{prefix: [!!binary bWFrZQ==]}]\n", Verdict: lintOnly, Rule: ruleBinary, Err: ErrBinaryTag},
+	{Name: "a binary token in a test", YAML: oneTest + "{command: [!!binary bWFrZQ==], expect: run}\n", Verdict: lintOnly, Rule: ruleBinary},
 	{Name: "a date as a param", YAML: seatbeltOpen + "params: {A: 2027-01-01}}}}\n", Verdict: lintOnly, Rule: ruleDateParam},
 	{Name: "a proxy with a port that is not a number", YAML: seatbeltOpen + "proxy: 'http://h:abc'}}}\n", Verdict: lintOnly, Rule: ruleProxy},
 	{Name: "a null merged into sandboxes", YAML: v2 + "sandboxes:\n  <<: ~\n", Verdict: lintOnly, Rule: ruleMerge},
@@ -347,5 +347,4 @@ var lintOnlyCases = []schemaCase{
 var stricterCases = []schemaCase{
 	{Name: "a second document with no version", YAML: v1 + "---\nallow: []\n", Verdict: stricter, Rule: ruleSecondDoc},
 	{Name: "a version 1 merge key", YAML: v1 + "allow: [{prefix: [make], <<: {message: x}}]\n", Verdict: stricter, Rule: ruleMergeV1},
-	{Name: "a binary value", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: !!binary cnVu}}}\n", Verdict: stricter, Rule: ruleBinary},
 }

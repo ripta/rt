@@ -70,8 +70,11 @@ func ParseTests(raw []byte) ([]TestEntry, []error) {
 		errs    []error
 	)
 
+	seen := map[*yaml.Node]bool{}
+
 	for _, item := range section.Content {
 		entry, entryErrs := parseTestEntry(item)
+		entryErrs = append(entryErrs, binaryTagErrors(item, seen)...)
 		errs = append(errs, entryErrs...)
 
 		if len(entryErrs) == 0 {

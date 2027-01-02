@@ -1086,7 +1086,7 @@ var aliasedSandboxTests = []sandboxSchemaTest{
 	{
 		Name:    "a binary params key cannot name a reserved parameter",
 		YAML:    "version: 2\nsandboxes:\n  go: {seatbelt: {profile: go.sb, already_sandboxed: run, params: {!!binary UFJPSkVDVF9QQVRI: /}}}\n",
-		WantErr: `params key "PROJECT_PATH" is set by cg`,
+		WantErr: ErrBinaryTag.Error(),
 	},
 	{
 		Name:    "a null name cannot hold a seatbelt block",

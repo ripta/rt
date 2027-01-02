@@ -2062,8 +2062,6 @@ Only `cg lint` finds these:
   - A Seatbelt profile and params too large to pass to `sandbox-exec`. cg checks this on macOS only.
   - A proxy URL that has a scheme and a host and still does not parse.
   - A date as a `params` value. Quote it.
-  - A `!!binary` params key that decodes to a name cg refuses. Such a name is reserved, is empty,
-    or holds `=`.
   - A null as a `params` key. A key written as `~` or `null` is one. Quote it to use it as a name.
 - Tests
   - A shell test that does not parse.
@@ -2078,6 +2076,8 @@ Only `cg lint` finds these:
   - An alias as a mapping key.
   - Aliases that contain themselves or expand too far.
   - A null, an inline mapping, or a second `<<` under a `<<` key, where cg refuses it.
+  - A `!!binary` value. cg refuses a file that holds one, so write the text itself. In the `tests:`
+    section the file still loads, and `cg lint` reports it.
 
 The schema is stricter than cg in two places. cg loads a file with either one:
 
@@ -2085,11 +2085,10 @@ The schema is stricter than cg in two places. cg loads a file with either one:
   `cg lint` warns about it.
 - A malformed `tests:` section. It never stops the server, but `cg lint` reports it.
 
-The schema is for a file that holds one document, no merge keys, and no `!!binary` values. cg
-reads only the first document, and an editor may mark a second document. The schema also marks a
-merge key in a version 1 file, when the key sits in a rule or at the top of the file. cg accepts
-it, and `cg lint` does not warn about the merge key itself. cg decodes a `!!binary` value, and
-an editor may mark it.
+The schema is for a file that holds one document and no merge keys. cg reads only the first
+document, and an editor may mark a second document. The schema also marks a merge key in a version
+1 file, when the key sits in a rule or at the top of the file. cg accepts it, and `cg lint` does
+not warn about the merge key itself.
 <!-- cg-rules:end -->
 
 
