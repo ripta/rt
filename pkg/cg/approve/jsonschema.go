@@ -296,7 +296,8 @@ func seatbeltValueSchema(name string) (*jsonschema.Schema, error) {
 	case "already_sandboxed":
 		return &jsonschema.Schema{Enum: []any{string(AlreadyRun), string(AlreadyRefuse), string(AlreadyAsk)}}, nil
 	case "proxy":
-		return &jsonschema.Schema{Type: "string", Pattern: "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]"}, nil
+		// The loader needs a host. An authority that ends in '@' is only a user, and has none.
+		return &jsonschema.Schema{Type: "string", Pattern: "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*[^/?#@]([/?#]|$)"}, nil
 	case "params":
 		var reserved []any
 		for _, param := range slices.Sorted(maps.Keys(reservedParams)) {

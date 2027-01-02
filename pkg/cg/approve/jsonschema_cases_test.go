@@ -32,7 +32,7 @@ const (
 	loadGlobal
 
 	// loadFull loads it as a project file, which compiles its sandboxes. go.sb compiles, broken.sb
-	// does not, and no other profile exists.
+	// does not, big.sb is over the size limit, and no other profile exists.
 	loadFull
 )
 
@@ -56,20 +56,22 @@ const (
 	ruleAlias        = "an alias where cg needs the value written out"
 	ruleAliasKey     = "an alias as a mapping key"
 	ruleDuplicate    = "a duplicate key"
-	ruleProfile      = "a blank or null profile"
-	ruleBlankTest    = "a blank cwd, sandbox, or shell in a test"
+	ruleProfile      = "a profile that is null or has no value"
+	ruleBlankTest    = "a cwd, sandbox, or shell in a test with no value"
 	ruleDateParam    = "a date as a params value"
-	ruleProxy        = "a proxy URL that does not parse"
+	ruleProxy        = "a proxy URL that has a scheme and a host and still does not parse"
 	ruleMerge        = "a null, an inline mapping, or a second << under a << key, where cg refuses it"
 	ruleNullName     = "a null as the name of a sandbox with a seatbelt block"
 	ruleGlobalPath   = "a relative profile path in the global file"
 	ruleUndefined    = "a sandbox name that no file defines"
 	ruleBadProfile   = "a Seatbelt profile that cg cannot read or compile"
+	ruleBigProfile   = "a Seatbelt profile and params too large to pass to sandbox-exec"
 	ruleShellSyntax  = "a shell test that does not parse"
 	ruleShellEmpty   = "a shell test that holds no command"
-	ruleShellLong    = "a shell test over 4096 bytes"
+	ruleShellLong    = "a shell test over 4096 bytes but not over 4096 characters"
 	ruleShellSandbox = "a test with sandbox whose shell string runs several commands"
 	ruleAliases      = "aliases that contain themselves or expand too far"
+	ruleBinaryParam  = "a !!binary params key that decodes to a name cg refuses"
 
 	ruleUnknownV1 = "an unknown key in a version 1 file"
 	ruleSecondDoc = "a second document"
@@ -131,6 +133,10 @@ var loadingCases = []schemaCase{
 	{Name: "a token list by alias", YAML: v1 + "allow:\n  - prefix: &t [make]\n  - exact: *t\n"},
 	{Name: "null sandboxes", YAML: v2 + "sandboxes:\n"},
 	{Name: "null and empty definitions", YAML: v2 + "sandboxes: {a: ~, b: {}, c: {seatbelt: ~}}\n"},
+	{Name: "a proxy with only a port", YAML: seatbeltOpen + "proxy: 'http://:8080'}}}\n"},
+	{Name: "a proxy with an @ in its user", YAML: seatbeltOpen + "proxy: 'http://a@b:c@localhost:3128/x'}}}\n"},
+	{Name: "a proxy with an IPv6 host", YAML: seatbeltOpen + "proxy: 'http://[::1]'}}}\n"},
+	{Name: "a proxy with a query and no path", YAML: seatbeltOpen + "proxy: 'http://u@h?a=@'}}}\n"},
 	{Name: "a valid seatbelt block", YAML: seatbeltOpen + "proxy: 'http://localhost:3128', params: {A: \"1\"}}}}\n"},
 	{Name: "a null profile", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: ~, already_sandboxed: ask}}}\n"},
 	{Name: "a definition and a block by alias", YAML: v2 + "sandboxes:\n  a: &d {seatbelt: &b {profile: go.sb, already_sandboxed: refuse}}\n  b: *d\n  c: {seatbelt: *b}\n"},
@@ -227,6 +233,7 @@ var sandboxCases = []schemaCase{
 	{Name: "an unknown already_sandboxed", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: go.sb, already_sandboxed: maybe}}}\n", Verdict: rejected},
 	{Name: "a null proxy", YAML: seatbeltOpen + "proxy: ~}}}\n", Verdict: rejected},
 	{Name: "a proxy with no scheme", YAML: seatbeltOpen + "proxy: localhost:3128}}}\n", Verdict: rejected},
+	{Name: "a proxy with only a user", YAML: seatbeltOpen + "proxy: 'http://user@/'}}}\n", Verdict: rejected},
 	{Name: "a proxy with no host", YAML: seatbeltOpen + "proxy: 'http:///x'}}}\n", Verdict: rejected},
 	{Name: "null params", YAML: seatbeltOpen + "params: ~}}}\n", Verdict: rejected},
 	{Name: "params as a list", YAML: seatbeltOpen + "params: []}}}\n", Verdict: rejected},
@@ -310,8 +317,11 @@ var lintOnlyCases = []schemaCase{
 	{Name: "a blank cwd", YAML: v1 + "tests:\n  - command: [make]\n    cwd:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
 	{Name: "a blank sandbox in a test", YAML: v1 + "tests:\n  - command: [make]\n    sandbox:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
 	{Name: "a blank shell", YAML: v1 + "tests:\n  - shell:\n    expect: run\n", Verdict: lintOnly, Rule: ruleBlankTest},
+	{Name: "a reserved param in binary", YAML: seatbeltOpen + "params: {!!binary UFJPSkVDVF9QQVRI: /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
+	{Name: "a binary param key with an equals sign", YAML: seatbeltOpen + "params: {!!binary QT1C: /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
+	{Name: "a binary param key that is empty", YAML: seatbeltOpen + "params: {!!binary \" \": /x}}}}\n", Verdict: lintOnly, Rule: ruleBinaryParam},
 	{Name: "a date as a param", YAML: seatbeltOpen + "params: {A: 2027-01-01}}}}\n", Verdict: lintOnly, Rule: ruleDateParam},
-	{Name: "a proxy with only a user", YAML: seatbeltOpen + "proxy: 'http://user@/'}}}\n", Verdict: lintOnly, Rule: ruleProxy},
+	{Name: "a proxy with a port that is not a number", YAML: seatbeltOpen + "proxy: 'http://h:abc'}}}\n", Verdict: lintOnly, Rule: ruleProxy},
 	{Name: "a null merged into sandboxes", YAML: v2 + "sandboxes:\n  <<: ~\n", Verdict: lintOnly, Rule: ruleMerge},
 	{Name: "an inline mapping merged into sandboxes", YAML: v2 + "sandboxes:\n  <<: {go: {}}\n", Verdict: lintOnly, Rule: ruleMerge},
 	{Name: "a scalar merged inside a merge", YAML: v2 + "sandboxes:\n  <<: [{<<: 5}]\n", Verdict: lintOnly, Rule: ruleMerge},
@@ -322,6 +332,7 @@ var lintOnlyCases = []schemaCase{
 	{Name: "an undefined sandbox", YAML: v2 + "allow: [{prefix: [go], sandbox: nope}]\n", Verdict: lintOnly, Rule: ruleUndefined, Loader: loadFull},
 	{Name: "a profile that does not compile", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: broken.sb, already_sandboxed: run}}}\n", Verdict: lintOnly, Rule: ruleBadProfile, Loader: loadFull},
 	{Name: "a profile that does not exist", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: absent.sb, already_sandboxed: run}}}\n", Verdict: lintOnly, Rule: ruleBadProfile, Loader: loadFull},
+	{Name: "a profile over the size limit", YAML: v2 + "sandboxes: {go: {seatbelt: {profile: big.sb, already_sandboxed: run}}}\n", Verdict: lintOnly, Rule: ruleBigProfile, Loader: loadFull},
 	{Name: "aliases that expand too far", YAML: v1 + "allow:\n  - prefix: &t [" + strings.Repeat("x, ", 999) + "x]\n" + strings.Repeat("  - prefix: *t\n", 200), Verdict: lintOnly, Rule: ruleAliases},
 	{Name: "a shell test that does not parse", YAML: oneTest + "{shell: 'echo (', expect: run}\n", Verdict: lintOnly, Rule: ruleShellSyntax},
 	{Name: "a shell test of a comment", YAML: oneTest + "{shell: '# nothing', expect: run}\n", Verdict: lintOnly, Rule: ruleShellEmpty},

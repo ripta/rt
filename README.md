@@ -1453,6 +1453,8 @@ listed as unchecked, since the unreadable file may define it. In JSON output the
 the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
 with `merged.unchecked`. Each layer's tests are in its `tests` field.
 
+`cg schema` prints a JSON Schema of the rules files for editors. See "Editor schema".
+
 The `cg_check` tool reports what `cg_run` decides for a list of commands, without running them.
 Each command gets two verdicts. The live verdict is what `cg_run` decides now, from the rules the
 server loaded at start plus any rule remembered since. The restart verdict is what a freshly started
@@ -1995,6 +1997,89 @@ tests:
   is judged. A project file outside the project tree has its tests counted and not judged.
 - `cg mcp` never runs the tests and never validates the section. A failing or malformed test does not
   stop the server or change a rule. Remember keeps the section when it writes the project file.
+
+### Editor schema
+
+`cg schema` prints a JSON Schema, draft-07, for the rules files. An editor that runs
+`yaml-language-server` can use it to complete keys, show their descriptions, and mark mistakes.
+One schema covers the global file and the project files, at versions 1, 2, and 3.
+
+For the global file, save the schema beside it:
+
+```sh
+cg schema > ~/.config/cg/cg-rules.schema.json
+```
+
+Then make this the first line of `~/.config/cg/approve.yaml`. The path is relative to that file:
+
+```yaml
+# yaml-language-server: $schema=cg-rules.schema.json
+```
+
+Run `cg schema` again after you upgrade cg. Until you do, the editor can mark a key that the new
+cg added as a mistake.
+
+A project file that others share cannot name a path on your machine. Use the URL of the copy in
+the rt repository:
+
+```yaml
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ripta/rt/main/schemas/cg-rules.schema.json
+```
+
+That copy follows the `main` branch, so it can be newer than your cg. The editor then accepts a
+key or a version that your cg does not know. `cg lint` checks the file against the cg you have
+installed.
+
+cg never adds the comment and never reads it. Do not use a `$schema:` key in its place. A file at
+version 2 or later rejects that key.
+
+A file with no marks in the editor can still fail to load, or fail `cg lint`. Run `cg lint` before
+you rely on it. It also runs the `tests:` section, where the schema checks only the form of each
+entry.
+
+Only `cg lint` finds these:
+
+- Rules
+  - A wrapper that runs a command in a way cg cannot check.
+  - A wrapper on a guarded program below version 3.
+  - An invalid regular expression.
+  - A `~user` path that does not resolve. In a profile path, cg checks this on macOS only.
+  - An allow rule whose first token is `-0`, or follows a null and starts with a dash.
+  - A null entry before a rule.
+- Sandboxes
+  - A sandbox name that no file defines.
+  - A null as the name of a sandbox with a seatbelt block.
+  - A relative profile path in the global file.
+  - A profile that is null or has no value. cg finds a null one on macOS only.
+  - A Seatbelt profile that cg cannot read or compile. cg checks this on macOS only.
+  - A Seatbelt profile and params too large to pass to `sandbox-exec`. cg checks this on macOS only.
+  - A proxy URL that has a scheme and a host and still does not parse.
+  - A date as a `params` value. Quote it.
+  - A `!!binary` params key that decodes to a name cg refuses. Such a name is reserved, is empty,
+    or holds `=`.
+- Tests
+  - A shell test that does not parse.
+  - A shell test that holds no command.
+  - A shell test over 4096 bytes but not over 4096 characters.
+  - A test with `sandbox` whose shell string runs several commands.
+  - A `cwd`, `sandbox`, or `shell` in a test with no value.
+- YAML forms
+  - A duplicate key. cg does not check for one among the keys of a test entry.
+  - An alias where cg needs the value written out. Examples are a whole rule, a section, a test
+    entry, and a `profile`.
+  - An alias as a mapping key.
+  - Aliases that contain themselves or expand too far.
+  - A null, an inline mapping, or a second `<<` under a `<<` key, where cg refuses it.
+
+The schema is stricter than cg in two places. cg loads a file with either one:
+
+- An unknown key in a version 1 file. cg ignores the key, so a misspelled `mesage:` has no effect.
+- A malformed `tests:` section. It never stops the server, but `cg lint` reports it.
+
+The schema is for a file that holds one document, no merge keys, and no `!!binary` values. cg
+reads only the first document, and an editor may mark a second document. The schema also marks a
+merge key in a version 1 file, when the key sits in a rule or at the top of the file. cg accepts
+it. cg decodes a `!!binary` value, and an editor may mark it.
 <!-- cg-rules:end -->
 
 

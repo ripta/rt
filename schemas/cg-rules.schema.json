@@ -1,0 +1,908 @@
+{
+  "type": "object",
+  "properties": {
+    "version": {
+      "type": "number",
+      "description": "Rules format version: 1, 2, or 3. Sandboxes need 2, and a wrapper rule on a guarded program needs 3.",
+      "minimum": 1,
+      "exclusiveMaximum": 4
+    },
+    "mode": {
+      "description": "enforce, the default, applies the rules and prompts when none match. allow-all ignores deny, restrict, and env checks but keeps sandboxes, and deny-all refuses every command.",
+      "enum": [
+        "enforce",
+        "allow-all",
+        "deny-all",
+        "",
+        null
+      ]
+    },
+    "deny": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "exact": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Matches the whole command, token for token. A bare first token matches the program name, and a path pins the executable."
+          },
+          "prefix": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Matches a command that starts with these tokens. A bare first token matches the program name, and a path pins the executable."
+          },
+          "glob": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Matches the whole quoted command line, where * is any text and ? is one character. The line starts with the program's full path."
+          },
+          "regex": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "RE2 regular expression matched against the quoted command line, which starts with the program's full path. Without ^ it can match anywhere."
+          },
+          "as_basename": {
+            "type": [
+              "boolean",
+              "string",
+              "null"
+            ],
+            "description": "Matches a glob or regex against the program's name instead of its full path. Not valid on other rules.",
+            "pattern": "^([yYnN]|yes|Yes|YES|on|On|ON|no|No|NO|off|Off|OFF)$"
+          },
+          "message": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Text shown when this rule refuses a command."
+          }
+        },
+        "dependencies": {
+          "as_basename": {
+            "anyOf": [
+              {
+                "required": [
+                  "glob"
+                ]
+              },
+              {
+                "required": [
+                  "regex"
+                ]
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "required": [
+              "exact"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "prefix"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "glob"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "regex"
+            ]
+          }
+        ]
+      },
+      "description": "Rules that refuse a command. A deny match wins over every allow and restrict rule."
+    },
+    "allow": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "exact": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "minimum": 0,
+                "pattern": "^([^-]|$)"
+              }
+            ],
+            "description": "Matches the whole command, token for token. A bare first token matches the program name, and a path pins the executable.",
+            "additionalItems": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "prefix": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "minimum": 0,
+                "pattern": "^([^-]|$)"
+              }
+            ],
+            "description": "Matches a command that starts with these tokens. A bare first token matches the program name, and a path pins the executable.",
+            "additionalItems": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "wrapper": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": [
+              {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "minimum": 0,
+                "pattern": "^([^-]|$)"
+              }
+            ],
+            "description": "Tokens that make a program run the rest of its arguments as a command, such as [nice, -n, \"19\"]. That command must be allowed on its own.",
+            "additionalItems": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "glob": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Matches the whole quoted command line, where * is any text and ? is one character. The line starts with the program's full path."
+          },
+          "regex": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "RE2 regular expression matched against the quoted command line, which starts with the program's full path. Without ^ it can match anywhere."
+          },
+          "as_basename": {
+            "type": [
+              "boolean",
+              "string",
+              "null"
+            ],
+            "description": "Matches a glob or regex against the program's name instead of its full path. Not valid on other rules.",
+            "pattern": "^([yYnN]|yes|Yes|YES|on|On|ON|no|No|NO|off|Off|OFF)$"
+          },
+          "permit_unsafe_envs": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Environment variables, such as PATH, that the caller may set although cg would otherwise refuse them."
+          },
+          "sandbox": {
+            "type": [
+              "string",
+              "number",
+              "boolean"
+            ],
+            "description": "Name of a sandbox, defined in the sandboxes section, that the command runs in. Not valid on a wrapper rule.",
+            "minLength": 1
+          }
+        },
+        "dependencies": {
+          "as_basename": {
+            "anyOf": [
+              {
+                "required": [
+                  "glob"
+                ]
+              },
+              {
+                "required": [
+                  "regex"
+                ]
+              }
+            ]
+          },
+          "sandbox": {
+            "properties": {
+              "permit_unsafe_envs": {
+                "items": {
+                  "not": {
+                    "type": "string",
+                    "pattern": "^DYLD_"
+                  }
+                }
+              }
+            },
+            "not": {
+              "required": [
+                "wrapper"
+              ]
+            }
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "required": [
+              "exact"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "prefix"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "wrapper"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "glob"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "regex"
+            ]
+          }
+        ]
+      },
+      "description": "Rules that run a command without a prompt. The most specific matching rule decides."
+    },
+    "restrict": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "exact": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Matches the whole command, token for token. A bare first token matches the program name, and a path pins the executable."
+          },
+          "prefix": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            },
+            "description": "Matches a command that starts with these tokens. A bare first token matches the program name, and a path pins the executable."
+          },
+          "glob": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Matches the whole quoted command line, where * is any text and ? is one character. The line starts with the program's full path."
+          },
+          "regex": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "RE2 regular expression matched against the quoted command line, which starts with the program's full path. Without ^ it can match anywhere."
+          },
+          "as_basename": {
+            "type": [
+              "boolean",
+              "string",
+              "null"
+            ],
+            "description": "Matches a glob or regex against the program's name instead of its full path. Not valid on other rules.",
+            "pattern": "^([yYnN]|yes|Yes|YES|on|On|ON|no|No|NO|off|Off|OFF)$"
+          },
+          "message": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Text shown when this rule refuses a command."
+          }
+        },
+        "dependencies": {
+          "as_basename": {
+            "anyOf": [
+              {
+                "required": [
+                  "glob"
+                ]
+              },
+              {
+                "required": [
+                  "regex"
+                ]
+              }
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "required": [
+              "exact"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "prefix"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "glob"
+            ]
+          },
+          {
+            "type": "object",
+            "required": [
+              "regex"
+            ]
+          }
+        ]
+      },
+      "description": "Rules that refuse a command they match, unless an allow rule also matches it. They do not prompt."
+    },
+    "sandboxes": {
+      "type": [
+        "object",
+        "null"
+      ],
+      "description": "Named sandboxes that allow rules refer to with their sandbox key. Needs version 2 or later.",
+      "patternProperties": {
+        "^\u003c\u003c$": {
+          "anyOf": [
+            {
+              "type": [
+                "object",
+                "null"
+              ],
+              "properties": {
+                "seatbelt": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "profile": {
+                      "type": [
+                        "string",
+                        "number",
+                        "boolean",
+                        "null"
+                      ],
+                      "description": "Path to the Seatbelt profile. A relative path works only in a project file, and resolves against the project root.",
+                      "minLength": 1
+                    },
+                    "already_sandboxed": {
+                      "description": "What to do when cg already runs inside a sandbox: run without the profile, refuse, or ask.",
+                      "enum": [
+                        "run",
+                        "refuse",
+                        "ask"
+                      ]
+                    },
+                    "proxy": {
+                      "type": "string",
+                      "description": "Proxy URL for the sandboxed command, set in HTTP_PROXY, HTTPS_PROXY, and their lowercase forms. NO_PROXY is set for loopback.",
+                      "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*[^/?#@]([/?#]|$)"
+                    },
+                    "params": {
+                      "type": "object",
+                      "description": "Extra parameters passed to the profile with -D. Each value must be a string, and HOME and PROJECT_PATH are reserved.",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "propertyNames": {
+                        "pattern": "^[^=]+$",
+                        "not": {
+                          "enum": [
+                            "HOME",
+                            "PROJECT_PATH"
+                          ]
+                        }
+                      }
+                    }
+                  },
+                  "description": "The macOS Seatbelt settings of this sandbox. A platform with no block refuses to run the command.",
+                  "required": [
+                    "profile",
+                    "already_sandboxed"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "additionalProperties": false
+            },
+            {
+              "type": "object",
+              "patternProperties": {
+                "^\u003c\u003c$": true
+              },
+              "additionalProperties": {
+                "type": [
+                  "object",
+                  "null"
+                ],
+                "properties": {
+                  "seatbelt": {
+                    "type": [
+                      "object",
+                      "null"
+                    ],
+                    "properties": {
+                      "profile": {
+                        "type": [
+                          "string",
+                          "number",
+                          "boolean",
+                          "null"
+                        ],
+                        "description": "Path to the Seatbelt profile. A relative path works only in a project file, and resolves against the project root.",
+                        "minLength": 1
+                      },
+                      "already_sandboxed": {
+                        "description": "What to do when cg already runs inside a sandbox: run without the profile, refuse, or ask.",
+                        "enum": [
+                          "run",
+                          "refuse",
+                          "ask"
+                        ]
+                      },
+                      "proxy": {
+                        "type": "string",
+                        "description": "Proxy URL for the sandboxed command, set in HTTP_PROXY, HTTPS_PROXY, and their lowercase forms. NO_PROXY is set for loopback.",
+                        "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*[^/?#@]([/?#]|$)"
+                      },
+                      "params": {
+                        "type": "object",
+                        "description": "Extra parameters passed to the profile with -D. Each value must be a string, and HOME and PROJECT_PATH are reserved.",
+                        "additionalProperties": {
+                          "type": "string"
+                        },
+                        "propertyNames": {
+                          "pattern": "^[^=]+$",
+                          "not": {
+                            "enum": [
+                              "HOME",
+                              "PROJECT_PATH"
+                            ]
+                          }
+                        }
+                      }
+                    },
+                    "description": "The macOS Seatbelt settings of this sandbox. A platform with no block refuses to run the command.",
+                    "required": [
+                      "profile",
+                      "already_sandboxed"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "additionalProperties": false
+              },
+              "propertyNames": {
+                "minLength": 1
+              }
+            },
+            {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "patternProperties": {
+                  "^\u003c\u003c$": true
+                },
+                "additionalProperties": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "properties": {
+                    "seatbelt": {
+                      "type": [
+                        "object",
+                        "null"
+                      ],
+                      "properties": {
+                        "profile": {
+                          "type": [
+                            "string",
+                            "number",
+                            "boolean",
+                            "null"
+                          ],
+                          "description": "Path to the Seatbelt profile. A relative path works only in a project file, and resolves against the project root.",
+                          "minLength": 1
+                        },
+                        "already_sandboxed": {
+                          "description": "What to do when cg already runs inside a sandbox: run without the profile, refuse, or ask.",
+                          "enum": [
+                            "run",
+                            "refuse",
+                            "ask"
+                          ]
+                        },
+                        "proxy": {
+                          "type": "string",
+                          "description": "Proxy URL for the sandboxed command, set in HTTP_PROXY, HTTPS_PROXY, and their lowercase forms. NO_PROXY is set for loopback.",
+                          "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*[^/?#@]([/?#]|$)"
+                        },
+                        "params": {
+                          "type": "object",
+                          "description": "Extra parameters passed to the profile with -D. Each value must be a string, and HOME and PROJECT_PATH are reserved.",
+                          "additionalProperties": {
+                            "type": "string"
+                          },
+                          "propertyNames": {
+                            "pattern": "^[^=]+$",
+                            "not": {
+                              "enum": [
+                                "HOME",
+                                "PROJECT_PATH"
+                              ]
+                            }
+                          }
+                        }
+                      },
+                      "description": "The macOS Seatbelt settings of this sandbox. A platform with no block refuses to run the command.",
+                      "required": [
+                        "profile",
+                        "already_sandboxed"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "propertyNames": {
+                  "minLength": 1
+                }
+              }
+            }
+          ]
+        }
+      },
+      "additionalProperties": {
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "seatbelt": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "profile": {
+                "type": [
+                  "string",
+                  "number",
+                  "boolean",
+                  "null"
+                ],
+                "description": "Path to the Seatbelt profile. A relative path works only in a project file, and resolves against the project root.",
+                "minLength": 1
+              },
+              "already_sandboxed": {
+                "description": "What to do when cg already runs inside a sandbox: run without the profile, refuse, or ask.",
+                "enum": [
+                  "run",
+                  "refuse",
+                  "ask"
+                ]
+              },
+              "proxy": {
+                "type": "string",
+                "description": "Proxy URL for the sandboxed command, set in HTTP_PROXY, HTTPS_PROXY, and their lowercase forms. NO_PROXY is set for loopback.",
+                "pattern": "^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*[^/?#@]([/?#]|$)"
+              },
+              "params": {
+                "type": "object",
+                "description": "Extra parameters passed to the profile with -D. Each value must be a string, and HOME and PROJECT_PATH are reserved.",
+                "additionalProperties": {
+                  "type": "string"
+                },
+                "propertyNames": {
+                  "pattern": "^[^=]+$",
+                  "not": {
+                    "enum": [
+                      "HOME",
+                      "PROJECT_PATH"
+                    ]
+                  }
+                }
+              }
+            },
+            "description": "The macOS Seatbelt settings of this sandbox. A platform with no block refuses to run the command.",
+            "required": [
+              "profile",
+              "already_sandboxed"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "additionalProperties": false
+      },
+      "propertyNames": {
+        "minLength": 1
+      }
+    },
+    "tests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "command": {
+            "type": "array",
+            "items": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ],
+              "minLength": 1
+            },
+            "description": "The command to judge, as a list of arguments. A test takes command or shell, not both.",
+            "contains": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
+          "shell": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "A Bash string of at most 4096 bytes. Every command it runs is judged.",
+            "minLength": 1,
+            "maxLength": 4096
+          },
+          "cwd": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Directory the command resolves against. It defaults to the project root, and a relative path joins it.",
+            "minLength": 1
+          },
+          "env": {
+            "type": "object",
+            "description": "Environment variables the call sets, as a mapping of strings. Dangerous names are checked as on a real call.",
+            "patternProperties": {
+              "^\u003c\u003c$": true
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean",
+                "null"
+              ]
+            }
+          },
+          "expect": {
+            "description": "The verdict the file should give: run, refuse, or prompt.",
+            "enum": [
+              "run",
+              "refuse",
+              "prompt"
+            ]
+          },
+          "sandbox": {
+            "type": [
+              "string",
+              "number",
+              "boolean",
+              "null"
+            ],
+            "description": "Sandbox that a test expecting run should use. Leave it out when the command runs with none.",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "expect"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "command"
+            ]
+          },
+          {
+            "required": [
+              "shell"
+            ]
+          }
+        ]
+      },
+      "description": "Commands and the verdict this file should give each. cg lint and cg_check check them, and they never stop the server from loading."
+    }
+  },
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "cg approval rules",
+  "required": [
+    "version"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "version": {
+            "type": "number",
+            "exclusiveMaximum": 2
+          }
+        },
+        "required": [
+          "version"
+        ]
+      },
+      "then": {
+        "properties": {
+          "allow": {
+            "items": {
+              "properties": {
+                "sandbox": false
+              }
+            }
+          },
+          "sandboxes": false
+        }
+      }
+    }
+  ]
+}

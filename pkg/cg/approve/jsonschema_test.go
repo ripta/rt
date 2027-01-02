@@ -162,6 +162,7 @@ func loadSchemaCase(t *testing.T, test schemaCase) error {
 	f := newSandboxFixture(t)
 	f.write("go.sb", sandboxProfileText)
 	f.write("broken.sb", "(broken")
+	f.write("big.sb", strings.Repeat(";", sandboxArgMax))
 	f.Compile = func(profile string) bool { return profile == "(broken" }
 
 	_, err := f.load("", test.YAML)

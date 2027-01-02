@@ -17,7 +17,8 @@ func NewSchemaCommand() *cobra.Command {
 		Long: "Print a JSON Schema, draft-07, of the global and project approval rules files.\n" +
 			"An editor that reads it can complete keys, show their descriptions, and mark\n" +
 			"mistakes.\n\n" +
-			"A schema cannot state every rule. Run `cg lint` to check a file in full.",
+			"A schema cannot state every rule. Run `cg lint` to check a file in full.\n" +
+			"The rules reference is the `rules` help topic of cg.",
 		Args: cobra.NoArgs,
 		RunE: runSchema,
 

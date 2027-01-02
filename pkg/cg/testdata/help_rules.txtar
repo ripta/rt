@@ -5,7 +5,10 @@ stdout 'Sandboxes'
 stdout 'Remembering for the Claude Code session'
 stdout 'cg rule add'
 stdout 'cg-refusal:'
-! stdout 'cg-rules'
+stdout 'cg schema'
+stdout 'yaml-language-server: \$schema='
+stdout 'Only .cg lint. finds these'
+! stdout '<!-- cg-rules'
 ! stdout '`enc`'
 
 exec cg --help

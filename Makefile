@@ -28,4 +28,7 @@ samples:
 lint:
 	go vet ./...
 
-.PHONY: generate-proto imports install install-protoc hyper fast-test test samples
+update-schema:
+	go test ./pkg/cg/approvecmd -run TestCommittedSchema -update
+
+.PHONY: generate-proto imports install install-protoc hyper fast-test test samples lint update-schema

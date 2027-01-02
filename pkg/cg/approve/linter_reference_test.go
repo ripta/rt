@@ -185,3 +185,74 @@ func TestRulesReferenceListsTheSets(t *testing.T) {
 		})
 	}
 }
+
+// referenceRuleName reads the rule a bullet names, which is its first sentence.
+func referenceRuleName(bullet string) string {
+	name, _, _ := strings.Cut(strings.ReplaceAll(bullet, "`", ""), ".")
+	if name == "" {
+		return ""
+	}
+
+	return strings.ToLower(name[:1]) + name[1:]
+}
+
+// Catches a lint-only rule that the schema cases declare and the reference does not list, and the
+// reverse. A stricter rule is only looked for after the list, so one that the reference adds passes.
+//
+// It checks each rule's name, not the sentences that follow it.
+func TestRulesReferenceListsLintOnlyRules(t *testing.T) {
+	t.Parallel()
+
+	_, rest, ok := strings.Cut(rulesReference(t), "Only `cg lint` finds these:")
+	if !ok {
+		t.Fatal("the rules reference has no lint-only list")
+	}
+	list, after, ok := strings.Cut(rest, "The schema is stricter than cg")
+	if !ok {
+		t.Fatal("the rules reference's lint-only list has no end")
+	}
+
+	var bullets []string
+
+	open := false
+	for _, line := range strings.Split(list, "\n") {
+		switch {
+		case strings.HasPrefix(line, "  - "):
+			bullets, open = append(bullets, strings.TrimPrefix(line, "  - ")), true
+		case open && strings.HasPrefix(line, "    "):
+			bullets[len(bullets)-1] += " " + strings.TrimSpace(line)
+		default:
+			open = false
+		}
+	}
+
+	var got []string
+	for _, bullet := range bullets {
+		got = append(got, referenceRuleName(bullet))
+	}
+
+	want := map[string]bool{}
+	after, _, _ = strings.Cut(after, "\n#")
+	after = strings.ToLower(strings.Join(strings.Fields(strings.ReplaceAll(after, "`", "")), " "))
+
+	for _, test := range schemaCases() {
+		switch test.Verdict {
+		case lintOnly:
+			want[test.Rule] = true
+		case stricter:
+			if !strings.Contains(after, strings.ToLower(test.Rule)) {
+				t.Errorf("the reference does not say the schema is stricter for %q", test.Rule)
+			}
+		}
+	}
+	for _, name := range got {
+		if !want[name] {
+			t.Errorf("the reference lists %q, which no case declares", name)
+		}
+	}
+	for name := range want {
+		if !slices.Contains(got, name) {
+			t.Errorf("the reference lacks %q", name)
+		}
+	}
+}
