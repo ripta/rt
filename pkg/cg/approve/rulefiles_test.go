@@ -283,6 +283,27 @@ func TestShadowedWarningNeverReachesLiveWarnings(t *testing.T) {
 	}
 }
 
+// cg check, cg_info, and cg rule add print these two lists.
+func TestUnknownKeyWarningNeverReachesLiveWarnings(t *testing.T) {
+	t.Parallel()
+
+	root := writeProject(t, "version: 1\nallow:\n  - {prefix: [make], mesage: x}\n")
+
+	store, err := Load(LoadOptions{GlobalPath: filepath.Join(root, "global.yaml"), ProjectRoot: root})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got := store.Warnings()
+	got = append(got, store.RuleWarnings(ProjectLayerLabel, SectionAllow, NewRule(KindPrefix, []string{"make"}, ""))...)
+
+	for _, w := range got {
+		if w.Kind == WarnUnknownKey {
+			t.Errorf("live warnings carry %q, want the report on lint only", w.Message)
+		}
+	}
+}
+
 func TestDiagnoseKeepsAReadErrorApartFromAParseError(t *testing.T) {
 	t.Parallel()
 

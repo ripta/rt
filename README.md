@@ -1062,7 +1062,8 @@ Under `mode: allow-all` and `--blindly-allow`, `env` is not checked.
 
 A rules file declares `version: 1`, `2`, or `3`.
 
-- Version 2 adds sandboxes, and rejects unknown keys.
+- Version 2 adds sandboxes, and rejects unknown keys. A version 1 file ignores
+  them, and `cg lint` warns about each one.
 - Version 3 keeps every version 2 check. A wrapper rule that names a guarded
   program needs it.
 
@@ -1452,6 +1453,12 @@ its single-rule warnings, and its `tests:`. A rule that names a sandbox the read
 listed as unchecked, since the unreadable file may define it. In JSON output the read error is
 the layer's `read_error`, apart from its `issues`, and the lone pass is `merged.checked_alone`
 with `merged.unchecked`. Each layer's tests are in its `tests` field.
+
+`cg lint` also warns about each unknown key in a version 1 file, with its line. The keys it
+checks are the top-level keys and the keys of each rule, including those that arrive through a
+merge or an alias. cg ignores such a key, so a misspelled `mesage:` loads and the message never
+appears. The warning appears beside load errors too, and does not change the exit code. Only
+`cg lint` reports it.
 
 `cg schema` prints a JSON Schema of the rules files for editors. See "Editor schema".
 
@@ -2031,7 +2038,7 @@ key or a version that your cg does not know. `cg lint` checks the file against t
 installed.
 
 cg never adds the comment and never reads it. Do not use a `$schema:` key in its place. A file at
-version 2 or later rejects that key.
+version 2 or later rejects that key, and `cg lint` warns about it in a version 1 file.
 
 A file with no marks in the editor can still fail to load, or fail `cg lint`. Run `cg lint` before
 you rely on it. It also runs the `tests:` section, where the schema checks only the form of each
@@ -2074,12 +2081,14 @@ Only `cg lint` finds these:
 The schema is stricter than cg in two places. cg loads a file with either one:
 
 - An unknown key in a version 1 file. cg ignores the key, so a misspelled `mesage:` has no effect.
+  `cg lint` warns about it.
 - A malformed `tests:` section. It never stops the server, but `cg lint` reports it.
 
 The schema is for a file that holds one document, no merge keys, and no `!!binary` values. cg
 reads only the first document, and an editor may mark a second document. The schema also marks a
 merge key in a version 1 file, when the key sits in a rule or at the top of the file. cg accepts
-it. cg decodes a `!!binary` value, and an editor may mark it.
+it, and `cg lint` does not warn about the merge key itself. cg decodes a `!!binary` value, and
+an editor may mark it.
 <!-- cg-rules:end -->
 
 

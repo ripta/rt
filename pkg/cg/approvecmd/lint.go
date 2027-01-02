@@ -73,7 +73,8 @@ func NewLintCommand() *cobra.Command {
 			"depends on the other file or on this machine is reported as skipped. When the\n" +
 			"merged rules would decide differently here, the test passes with a note.\n\n" +
 			"Warnings are reported apart from errors and do not change the exit code. One\n" +
-			"warns when more than one project file exists, since only the first one loads.\n\n" +
+			"warns when more than one project file exists, since only the first one loads.\n" +
+			"Another names each unknown key in a version 1 file, which cg ignores.\n\n" +
 			"A second pass checks the merged rules for problems that span both files, and is\n" +
 			"skipped when either file has errors. When one file cannot be read, as in a\n" +
 			"shell that may not read ~/.config, the pass checks the other file alone and\n" +

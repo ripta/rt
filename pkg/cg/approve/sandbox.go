@@ -210,6 +210,31 @@ type sandboxEntry struct {
 	def, block *yaml.Node
 }
 
+// walkMapping calls visit with each key and value of a mapping, and of every mapping that it merges
+// in. A merge key itself is not visited. A mapping already in seen is skipped, which ends a cycle.
+func walkMapping(m *yaml.Node, seen map[*yaml.Node]bool, visit func(key, value *yaml.Node)) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || seen[m] {
+		return
+	}
+	seen[m] = true
+
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		key, value := m.Content[i], m.Content[i+1]
+
+		switch {
+		case !isMergeKey(key):
+			visit(key, value)
+		case value.Kind == yaml.SequenceNode:
+			for _, source := range value.Content {
+				walkMapping(source, seen, visit)
+			}
+		default:
+			walkMapping(value, seen, visit)
+		}
+	}
+}
+
 // sandboxEntries lists every definition the sandboxes section reaches, following aliases and merges.
 //
 // That includes a definition another one overrides. The decoder's precedence between a name written
@@ -225,35 +250,10 @@ func sandboxEntries(section *yaml.Node) []sandboxEntry {
 
 	var entries []sandboxEntry
 
-	expanded := map[*yaml.Node]bool{}
-
-	var expand func(m *yaml.Node)
-
-	expand = func(m *yaml.Node) {
-		m = resolveAlias(m)
-		if m == nil || m.Kind != yaml.MappingNode || expanded[m] {
-			return
-		}
-		expanded[m] = true
-
-		for i := 0; i+1 < len(m.Content); i += 2 {
-			key, value := m.Content[i], m.Content[i+1]
-
-			switch {
-			case !isMergeKey(key):
-				def := resolveAlias(value)
-				entries = append(entries, sandboxEntry{key: key, name: resolveAlias(key).Value, def: def, block: resolveAlias(findMapValue(def, "seatbelt"))})
-			case value.Kind == yaml.SequenceNode:
-				for _, source := range value.Content {
-					expand(source)
-				}
-			default:
-				expand(value)
-			}
-		}
-	}
-
-	expand(section)
+	walkMapping(section, map[*yaml.Node]bool{}, func(key, value *yaml.Node) {
+		def := resolveAlias(value)
+		entries = append(entries, sandboxEntry{key: key, name: resolveAlias(key).Value, def: def, block: resolveAlias(findMapValue(def, "seatbelt"))})
+	})
 
 	// A merge key is also checked as if it named a sandbox, which refuses a merge of an inline
 	// mapping that holds anything but a definition's own keys.

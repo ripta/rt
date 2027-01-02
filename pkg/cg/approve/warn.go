@@ -7,9 +7,11 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
 )
 
-// WarningKind classifies a rule warning. Warnings never stop a file from loading.
+// WarningKind classifies a warning about a rules file. Warnings never stop a file from loading.
 type WarningKind int
 
 const (
@@ -28,9 +30,12 @@ const (
 	// WarnShadowedProjectFile marks a project rules file that exists but never loads, because an
 	// earlier candidate does. An edit to it has no effect.
 	WarnShadowedProjectFile
+	// WarnUnknownKey marks a key of a version 1 file that cg does not know. The loader ignores it, so
+	// a misspelled key loses its setting in silence.
+	WarnUnknownKey
 )
 
-// Warning is one non-fatal finding about a rule or a pair of rules.
+// Warning is one non-fatal finding about a rule, a pair of rules, or a rules file.
 type Warning struct {
 	Kind    WarningKind
 	Message string
@@ -65,6 +70,101 @@ func (s *Store) Warnings() []Warning {
 	}
 
 	return out
+}
+
+// versionHeader is the one field of a rules file that the unknown-key check decodes.
+type versionHeader struct {
+	Version int `yaml:"version"`
+}
+
+// sectionNoun is a rule sequence's key, and how a message names one of its rules.
+type sectionNoun struct{ key, noun string }
+
+var ruleSectionNouns = []sectionNoun{
+	{key: "deny", noun: "a deny rule"},
+	{key: "allow", noun: "an allow rule"},
+	{key: "restrict", noun: "a restrict rule"},
+}
+
+// unknownKeyWarnings reports each key of a version 1 file that cg does not know, among the root keys
+// and the rule keys. Later versions refuse such a key at load.
+//
+// It reads the file's bytes and not the loaded document, so it also reports on a file that fails to
+// load, where a misspelled key may be the cause. Aliases and merges are followed, since a key that
+// arrives through one is ignored too. A mapping that several rules share is reported once.
+func unknownKeyWarnings(raw []byte) []Warning {
+	var node yaml.Node
+	if err := yaml.Unmarshal(raw, &node); err != nil {
+		return nil
+	}
+
+	root := rootMapping(&node)
+	if root == nil {
+		return nil
+	}
+
+	// The decoder reads the version as the loader does, such as 1.5 as 1.
+	var header versionHeader
+	if err := node.Decode(&header); err != nil || header.Version != 1 {
+		return nil
+	}
+
+	var out []Warning
+
+	check := func(key *yaml.Node, where string, known func(string) bool) (string, bool) {
+		var name string
+		if err := key.Decode(&name); err != nil {
+			return "", false
+		}
+
+		if !known(name) {
+			out = append(out, Warning{
+				Kind: WarnUnknownKey,
+				Message: fmt.Sprintf("line %d: unknown key %q in %s. cg ignores it in a version 1 file, so it has no effect",
+					key.Line, name, where),
+			})
+		}
+
+		return name, true
+	}
+
+	isRootKey, isRuleKey := isKeyOf(placeRoot), isKeyOf(placeRule)
+	sections := map[string][]*yaml.Node{}
+
+	walkMapping(root, map[*yaml.Node]bool{}, func(key, value *yaml.Node) {
+		if name, ok := check(key, "the rules file", isRootKey); ok {
+			sections[name] = append(sections[name], value)
+		}
+	})
+
+	seen := map[*yaml.Node]bool{}
+
+	for _, section := range ruleSectionNouns {
+		for _, rule := range sectionRules(sections[section.key], seen) {
+			walkMapping(rule, seen, func(key, _ *yaml.Node) { check(key, section.noun, isRuleKey) })
+		}
+	}
+
+	return out
+}
+
+// sectionRules lists the entries of the sequences among a section key's values. A sequence already in
+// seen is skipped. Many merged mappings may name one sequence, and listing it for each would cost the
+// product of the two counts.
+func sectionRules(values []*yaml.Node, seen map[*yaml.Node]bool) []*yaml.Node {
+	var rules []*yaml.Node
+
+	for _, value := range values {
+		seq := resolveAlias(value)
+		if seq.Kind != yaml.SequenceNode || seen[seq] {
+			continue
+		}
+		seen[seq] = true
+
+		rules = append(rules, seq.Content...)
+	}
+
+	return rules
 }
 
 // shadowedFileWarning reports the project candidates that exist but are ignored. Only the first

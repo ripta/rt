@@ -275,8 +275,11 @@ func (s *Store) RuleFiles() []RuleFile {
 
 // LayerDiagnosis is one layer's lint result: whether the file is present, and
 // its parse/validation error, nil when the layer is clean or absent. ReadErr holds the error of a
-// file that exists but could not be read, which is not a finding about the file. Warnings holds
-// the findings about single rules in the layer, and is empty when the layer failed to parse.
+// file that exists but could not be read, which is not a finding about the file.
+//
+// Warnings holds the findings about this file: its single rules, the unknown keys of a version 1
+// file, and for the project layer any shadowed file. A layer that failed to parse reports no
+// findings about its rules, but still reports its unknown keys.
 type LayerDiagnosis struct {
 	Path     string
 	Present  bool
@@ -340,12 +343,22 @@ func Diagnose(opts LoadOptions) (global, project LayerDiagnosis, err error) {
 // non-nil error implies the file was found, since the only path that reports it absent,
 // os.IsNotExist, returns a nil error.
 func diagnoseLayer(path string, res *resolution, which ruleLayer, backend sandboxBackend, files []RuleFile) LayerDiagnosis {
-	layer, err := loadLayer(path, res.env, which, os.ReadFile)
+	// The unknown-key check needs the bytes even when the layer fails to load, and a path such as
+	// /dev/stdin cannot be read twice.
+	var raw []byte
+	layer, err := loadLayer(path, res.env, which, func(path string) ([]byte, error) {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			raw = data
+		}
+
+		return data, err
+	})
 
 	d := LayerDiagnosis{
 		Path:     path,
 		Present:  layer.Present || err != nil,
-		Warnings: documentWarnings(layer.Doc),
+		Warnings: append(documentWarnings(layer.Doc), unknownKeyWarnings(raw)...),
 		layer:    layer,
 		kind:     which,
 		root:     res.projectRoot,
