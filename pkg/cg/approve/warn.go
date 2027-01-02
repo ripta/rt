@@ -220,7 +220,7 @@ func inertWarnings(rules []Rule, prefix string) []Warning {
 		out = append(out, Warning{
 			Kind: WarnInertRule,
 			Message: fmt.Sprintf("%sallow %s matches no command, so it never allows anything: %s",
-				prefix, describeRule(&rules[i]), rules[i].inertReason),
+				prefix, labelRule(&rules[i]), rules[i].inertReason),
 		})
 	}
 
@@ -234,7 +234,7 @@ func ruleWarnings(section string, rules []Rule) []Warning {
 
 	for i := range rules {
 		rule := &rules[i]
-		label := section + " " + describeRule(rule)
+		label := section + " " + labelRule(rule)
 
 		switch {
 		case rule.kind == KindWrapper:
@@ -325,7 +325,7 @@ func coveredByAllowWarning(cover, wrapper *Rule) (Warning, bool) {
 		Message: fmt.Sprintf("allow %s covers every command %s matches, so it decides only "+
 			"when the inner command has no rule of its own. A rule that matches the inner command "+
 			"outranks the prefix. Narrow the prefix rule or remove it to have the wrapper rule "+
-			"judge every inner command.", describeRule(cover), "allow "+describeRule(wrapper)),
+			"judge every inner command.", labelRule(cover), "allow "+labelRule(wrapper)),
 	}, true
 }
 
@@ -338,7 +338,7 @@ func deadByDenyWarning(cover, wrapper *Rule) (Warning, bool) {
 	return Warning{
 		Kind: WarnDeadByDeny,
 		Message: fmt.Sprintf("deny %s refuses every command %s matches, so the "+
-			"wrapper rule is dead.", describeRule(cover), "allow "+describeRule(wrapper)),
+			"wrapper rule is dead.", labelRule(cover), "allow "+labelRule(wrapper)),
 	}, true
 }
 
@@ -393,6 +393,47 @@ func describeRule(rule *Rule) string {
 	return rule.kind.String() + " " + pattern
 }
 
+// labelRule is describeRule for a message, which cuts a long rule. Many rules may share one long value
+// through an alias, and a message names the rule to find it, not to copy it.
+func labelRule(rule *Rule) string {
+	short, wasCut := *rule, false
+
+	cut := func(text string) string {
+		kept := cutBytes(text, maxQuotedText)
+		wasCut = wasCut || len(kept) < len(text)
+
+		return kept
+	}
+
+	// The tokens are cut before they are rendered, so no copy of the whole value is made.
+	cutTokens := func(tokens []string) []string {
+		var kept []string
+
+		for size := 0; len(kept) < len(tokens); {
+			if size > maxQuotedText {
+				wasCut = true
+
+				break
+			}
+
+			token := cut(tokens[len(kept)])
+			kept, size = append(kept, token), size+len(token)+1
+		}
+
+		return kept
+	}
+
+	short.Exact, short.Prefix, short.Wrapper = cutTokens(rule.Exact), cutTokens(rule.Prefix), cutTokens(rule.Wrapper)
+	short.Glob, short.Regex = cut(rule.Glob), cut(rule.Regex)
+
+	label := cut(describeRule(&short))
+	if wasCut {
+		return label + cutMark
+	}
+
+	return label
+}
+
 // Pattern renders the pattern side of a rule: the argv tokens for exact, prefix, and wrapper
 // rules, and the quoted pattern string for glob and regex rules.
 func (r *Rule) Pattern() string {
@@ -435,25 +476,66 @@ func printable(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
 }
 
-// maxQuotedName is far over the length of any real key or sandbox name.
-const maxQuotedName = 128
+const (
+	// maxQuotedName is far over the length of any real key or sandbox name.
+	maxQuotedName = 128
+
+	// maxQuotedText is over the length of any real path, and of nearly any real rule.
+	maxQuotedText = 1024
+
+	// cutMark follows text that a message cut short.
+	cutMark = "... (cut)"
+)
 
 // quoteName quotes a key, name, or value of a rules file for a message, and cuts an over-long one.
+func quoteName(s string) string { return quoteCut(s, maxQuotedName) }
+
+// quoteText is quoteName for text that is rightly longer than a name, such as a path or a pattern.
+func quoteText(s string) string { return quoteCut(s, maxQuotedText) }
+
+// quoteCut quotes s, cut to at most max bytes.
 //
 // An alias repeats its anchor's whole text wherever it is used, at a few bytes a use. A message that
 // repeated it in full would let a small file print output far larger than itself.
-func quoteName(s string) string {
-	if len(s) <= maxQuotedName {
+func quoteCut(s string, max int) string {
+	if len(s) <= max {
 		return strconv.Quote(s)
 	}
 
+	return strconv.Quote(cutBytes(s, max)) + cutMark
+}
+
+// plainText returns text for a message as it is when it is short and printable, and quoted otherwise.
+func plainText(s string) string {
+	if len(s) <= maxQuotedText && printable(s) {
+		return s
+	}
+
+	return quoteText(s)
+}
+
+// CutText cuts text that a caller prints to the length that the package's own messages keep.
+func CutText(s string) string {
+	if len(s) <= maxQuotedText {
+		return s
+	}
+
+	return cutBytes(s, maxQuotedText) + cutMark
+}
+
+// cutBytes returns at most max bytes of s, and does not split a character.
+func cutBytes(s string, max int) string {
+	if len(s) <= max {
+		return s
+	}
+
 	// A rune is at most utf8.UTFMax bytes, which bounds the search in a string that is not UTF-8.
-	cut := maxQuotedName
-	for cut > maxQuotedName-utf8.UTFMax+1 && !utf8.RuneStart(s[cut]) {
+	cut := max
+	for cut > max-utf8.UTFMax+1 && !utf8.RuneStart(s[cut]) {
 		cut--
 	}
 
-	return strconv.Quote(s[:cut]) + "... (cut)"
+	return s[:cut]
 }
 
 // WarningMessages reduces warnings to their text, for the output formats that show only the text.

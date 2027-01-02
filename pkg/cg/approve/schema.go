@@ -295,13 +295,13 @@ func compileRule(rule *Rule) error {
 	case KindGlob:
 		re, err := regexp.Compile(globToRegex(rule.Glob))
 		if err != nil {
-			return fmt.Errorf("compiling glob %q: %w", rule.Glob, err)
+			return fmt.Errorf("compiling glob %s: %s", quoteText(rule.Glob), plainText(err.Error()))
 		}
 		rule.compiled = re
 	case KindRegex:
 		re, err := regexp.Compile(rule.Regex)
 		if err != nil {
-			return fmt.Errorf("compiling regex %q: %w", rule.Regex, err)
+			return fmt.Errorf("compiling regex %s: %s", quoteText(rule.Regex), plainText(err.Error()))
 		}
 		rule.compiled = re
 	}

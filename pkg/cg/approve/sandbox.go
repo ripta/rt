@@ -416,7 +416,7 @@ func checkGlobalProfiles(doc *Document) []error {
 		}
 
 		if !isTilde(block.Profile) && !filepath.IsAbs(block.Profile) {
-			errs = append(errs, fmt.Errorf("sandbox %q: relative profile path %q in the global rules file; use a path starting with ~/ or an absolute path", name, block.Profile))
+			errs = append(errs, fmt.Errorf("sandbox %s: relative profile path %s in the global rules file; use a path starting with ~/ or an absolute path", quoteName(name), quoteText(block.Profile)))
 		}
 	}
 
@@ -551,7 +551,7 @@ func undefinedSandboxes(sources map[string]sandboxSource, layers ...Layer) []err
 		for i := range layer.Doc.Allow {
 			rule := &layer.Doc.Allow[i]
 			if _, ok := sources[rule.Sandbox]; rule.Sandbox != "" && !ok {
-				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: describeRule(rule), name: rule.Sandbox})
+				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: labelRule(rule), name: rule.Sandbox})
 			}
 		}
 	}
@@ -565,13 +565,13 @@ type undefinedSandboxError struct {
 }
 
 func (e *undefinedSandboxError) Error() string {
-	return fmt.Sprintf("%s: %s names sandbox %q, which neither the project nor the global rules file defines", e.file, e.rule, e.name)
+	return fmt.Sprintf("%s: %s names sandbox %s, which neither the project nor the global rules file defines", e.file, e.rule, quoteName(e.name))
 }
 
 // unverifiable rewords the finding for a build that could not read one of the files.
 func (e *undefinedSandboxError) unverifiable() error {
-	return fmt.Errorf("%s: %s names sandbox %q, which this file does not define. The other rules file could not be read, so it is not checked",
-		e.file, e.rule, e.name)
+	return fmt.Errorf("%s: %s names sandbox %s, which this file does not define. The other rules file could not be read, so it is not checked",
+		e.file, e.rule, quoteName(e.name))
 }
 
 // unverifiableSandboxes rewords each undefined-sandbox error as an unchecked one.
@@ -623,7 +623,7 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 	}
 
 	fail := func(format string, args ...any) (*Sandbox, error) {
-		return nil, fmt.Errorf("%s: sandbox %q: %s", src.file, name, fmt.Sprintf(format, args...))
+		return nil, fmt.Errorf("%s: sandbox %s: %s", src.file, quoteName(name), fmt.Sprintf(format, args...))
 	}
 
 	path, err := profilePath(env, projectRoot, block.Profile, src.global)
@@ -648,12 +648,12 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 
 	if size := argBytes(string(raw), defines); size > sandboxArgMax-sandboxArgMargin {
 		return fail("profile %s with its parameters needs %d bytes of argument space, over the %d bytes cg allows. "+
-			"Move part of the profile into a file it imports", path, size, sandboxArgMax-sandboxArgMargin)
+			"Move part of the profile into a file it imports", plainText(path), size, sandboxArgMax-sandboxArgMargin)
 	}
 
 	probe := backend.probe(string(raw), defines)
 	if probe.CompileFailed {
-		return fail("profile %s does not compile: %s", path, probe.Stderr)
+		return fail("profile %s does not compile: %s", plainText(path), probe.Stderr)
 	}
 
 	sb.Seatbelt = &Seatbelt{
@@ -681,7 +681,7 @@ func profilePath(env *tildeEnv, projectRoot, value string, global bool) (string,
 	case filepath.IsAbs(path):
 		return filepath.Clean(path), nil
 	case global:
-		return "", fmt.Errorf("relative profile path %q in the global rules file; use a path starting with ~/ or an absolute path", value)
+		return "", fmt.Errorf("relative profile path %s in the global rules file; use a path starting with ~/ or an absolute path", quoteText(value))
 	}
 
 	return filepath.Join(projectRoot, path), nil

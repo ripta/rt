@@ -338,7 +338,7 @@ func guardedWhy(tokens []string, names []programNames) string {
 	case !ok:
 		return ""
 	case name != names[i][0]:
-		return fmt.Sprintf("%s resolves to %s, a guarded program", names[i][0], name)
+		return fmt.Sprintf("%s resolves to %s, a guarded program", plainText(names[i][0]), name)
 	}
 
 	return name + " is a guarded program"
@@ -449,7 +449,7 @@ func readRule(tokens []string, nameAt func(int) programNames) (string, []program
 		if i > 0 && strings.HasPrefix(tokens[i], "-") {
 			if afterShape {
 				return reading(i, fmt.Sprintf("%s follows a complete shape, so the wrapper reads it as its own option",
-					tokens[i]))
+					plainText(tokens[i])))
 			}
 			boundary = false
 			i++
@@ -462,7 +462,7 @@ func readRule(tokens []string, nameAt func(int) programNames) (string, []program
 		// A rejection that follows from the file a program resolves to says so.
 		reject := func() string {
 			if invoked := names[i][0]; m.entry.words[0] != invoked {
-				return fmt.Sprintf("%s resolves to %s. %s", invoked, m.entry.words[0], rejection(m.entry))
+				return fmt.Sprintf("%s resolves to %s. %s", plainText(invoked), m.entry.words[0], rejection(m.entry))
 			}
 
 			return rejection(m.entry)
@@ -523,7 +523,7 @@ func lintLoadedRule(rule *Rule, version int, line int) error {
 	}
 
 	why, names := readRule(tokens, textNames(tokens))
-	label := describeRule(rule)
+	label := labelRule(rule)
 
 	var errs []error
 	if why != "" {

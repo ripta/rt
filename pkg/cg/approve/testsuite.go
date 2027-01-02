@@ -347,7 +347,7 @@ func (s TestSuite) runEntry(judge TestJudge, e TestEntry) TestResult {
 			// decided by a rule whatever a sandbox does, so only a run needs the check.
 			for i, j := range own {
 				if j.Block != BlockNone {
-					res.Status, res.Reason = TestSkipped, fmt.Sprintf("`%s`: %s", strings.Join(argvs[i], " "), s.blockReason(j))
+					res.Status, res.Reason = TestSkipped, fmt.Sprintf("`%s`: %s", CutText(strings.Join(argvs[i], " ")), s.blockReason(j))
 
 					break
 				}
@@ -446,7 +446,7 @@ func describeRun(sandbox string) string {
 		return "run with no sandbox"
 	}
 
-	return fmt.Sprintf("run under sandbox %q", sandbox)
+	return fmt.Sprintf("run under sandbox %s", quoteName(sandbox))
 }
 
 // blockReason words why a test whose sandbox name matches cannot be settled on this machine.
@@ -456,10 +456,10 @@ func (s TestSuite) blockReason(j TestJudgement) string {
 	}
 
 	if s.unchecked[j.Sandbox] {
-		return fmt.Sprintf("the profile of sandbox %q was not checked, since the rules would not load", j.Sandbox)
+		return fmt.Sprintf("the profile of sandbox %s was not checked, since the rules would not load", quoteName(j.Sandbox))
 	}
 
-	return fmt.Sprintf("sandbox %q is defined only in the other rules file", j.Sandbox)
+	return fmt.Sprintf("sandbox %s is defined only in the other rules file", quoteName(j.Sandbox))
 }
 
 // cwdFor resolves a test's working directory. An omitted one is the project root, so a test gives
@@ -473,7 +473,7 @@ func (s TestSuite) cwdFor(e TestEntry) (string, error) {
 	if isTilde(cwd) && s.env != nil {
 		expanded, err := s.env.expand(cwd)
 		if err != nil {
-			return "", fmt.Errorf("cwd %q: %w", cwd, err)
+			return "", fmt.Errorf("cwd %s: %w", quoteText(cwd), err)
 		}
 
 		cwd = expanded
@@ -533,7 +533,7 @@ func (s TestSuite) cause(merged TestJudgement) string {
 	case s.merged.Mode != s.own.Mode:
 		return fmt.Sprintf("the %s file sets mode %s", other, s.merged.Mode)
 	case merged.Rule != nil && merged.Rule.layer != s.layer && merged.Rule.layer != layerBuiltin:
-		return fmt.Sprintf("a rule in the %s file decides: %s", other, merged.Rule)
+		return fmt.Sprintf("a rule in the %s file decides: %s", other, labelRule(merged.Rule))
 	}
 
 	return fmt.Sprintf("the %s file's rules or sandboxes change the result", other)

@@ -36,7 +36,7 @@ func NewTestJudge(invocation string) approve.TestJudge {
 
 		if loss := v.SandboxLoss; loss != nil {
 			out.Lost = fmt.Sprintf("the refusal only keeps the command from running outside sandbox %q, so it is not "+
-				"the refusal a test expects", loss.Sandbox)
+				"the refusal a test expects", approve.CutText(loss.Sandbox))
 		}
 
 		var refusal *sandboxRefusal
@@ -45,7 +45,7 @@ func NewTestJudge(invocation string) approve.TestJudge {
 		}
 
 		if plan := d.Plans[len(d.Plans)-1]; plan.Sandbox != nil && (plan.Skip != "" || plan.Ask) {
-			out.Block, out.Detail = approve.BlockHost, fmt.Sprintf("cg is inside an outer sandbox, so the profile of sandbox %q does not apply here", plan.Sandbox.Name)
+			out.Block, out.Detail = approve.BlockHost, fmt.Sprintf("cg is inside an outer sandbox, so the profile of sandbox %q does not apply here", approve.CutText(plan.Sandbox.Name))
 		}
 
 		return out
