@@ -274,6 +274,7 @@ var (
 	ErrAsBasenameOnTokens = errors.New("as_basename is not valid on a prefix, exact, or wrapper rule; the first token's shape already settles the form (bare name matches the basename, a path matches the resolved or canonical path)")
 	ErrWrapperNotOnAllow  = errors.New("wrapper is valid only on an allow rule; a deny or restrict rule uses prefix instead")
 	ErrDashFirstToken     = errors.New("an allow rule's first token must not start with '-'; the wrapper, not the command, owns such a token")
+	ErrBinaryTag          = errors.New("a !!binary value is not accepted; write the text itself")
 
 	ErrSandboxNeedsV2    = errors.New("sandboxes and sandbox need `version: 2`; an older cg would ignore them and run the command unsandboxed")
 	ErrSandboxNotOnPlain = errors.New("sandbox is valid only on an exact, prefix, glob, or regex allow rule; a wrapper takes the sandbox of the inner command's rule")

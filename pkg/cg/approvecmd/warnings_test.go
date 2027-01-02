@@ -2,6 +2,7 @@ package approvecmd
 
 import (
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -62,7 +63,7 @@ func TestLintErrorsStillExitOneAndSkipMergedPass(t *testing.T) {
 		t.Errorf("output missing the skip note:\n%s", out)
 	}
 	if strings.Contains(out, "warning:") {
-		t.Errorf("a layer that failed to parse should report no warnings:\n%s", out)
+		t.Errorf("a layer that failed to parse should report no single-rule warnings:\n%s", out)
 	}
 }
 
@@ -148,5 +149,69 @@ func TestCheckWithoutWarningsOmitsTheField(t *testing.T) {
 	}
 	if strings.Contains(out, "warnings") {
 		t.Errorf("output should omit warnings:\n%s", out)
+	}
+}
+
+const typoRules = "version: 1\nallow:\n  - prefix: [echo]\n    mesage: hi\n"
+
+const typoWarning = `line 4: unknown key "mesage" in an allow rule. cg ignores it in a version 1 file, so it has no effect`
+
+func TestLintUnknownKeyWarningExitsZero(t *testing.T) {
+	out, err := runLint(t, t.TempDir(), typoRules)
+	if exitCode(t, err) != 0 {
+		t.Fatalf("exit code = %d, want 0; out = %s", exitCode(t, err), out)
+	}
+
+	for _, want := range []string{"\n  warning: " + typoWarning + "\n", "merged: (ok)"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("output missing %q:\n%s", want, out)
+		}
+	}
+}
+
+func TestLintUnknownKeyWarningJSON(t *testing.T) {
+	out, err := runLint(t, t.TempDir(), typoRules, "--output", "json")
+	if exitCode(t, err) != 0 {
+		t.Fatalf("exit code = %d, want 0; out = %s", exitCode(t, err), out)
+	}
+
+	var res lintResult
+	if jsonErr := json.Unmarshal([]byte(out), &res); jsonErr != nil {
+		t.Fatalf("unmarshalling %q: %v", out, jsonErr)
+	}
+	if !slices.Equal(res.Project.Warnings, []string{typoWarning}) || len(res.Project.Issues) != 0 {
+		t.Errorf("project = %+v, want the unknown-key warning and no issues", res.Project)
+	}
+}
+
+func TestLintUnknownKeyWarningBesideAnError(t *testing.T) {
+	out, err := runLint(t, t.TempDir(), "version: 1\ndeny:\n  - prefx: [go]\n")
+	if exitCode(t, err) != 1 {
+		t.Fatalf("exit code = %d, want 1; out = %s", exitCode(t, err), out)
+	}
+	if !strings.Contains(out, `warning: line 3: unknown key "prefx" in a deny rule`) {
+		t.Errorf("output missing the warning:\n%s", out)
+	}
+}
+
+func TestCheckIgnoresAnUnknownKey(t *testing.T) {
+	clean := "version: 1\nallow:\n  - prefix: [echo]\n"
+
+	for _, argv := range [][]string{{"--", "echo", "hi"}, {"--", "unknown-tool"}} {
+		want, wantErr := runCheck(t, t.TempDir(), clean, argv...)
+		got, gotErr := runCheck(t, t.TempDir(), typoRules, argv...)
+
+		if exitCode(t, gotErr) != exitCode(t, wantErr) {
+			t.Errorf("%v: exit code = %d, want %d", argv, exitCode(t, gotErr), exitCode(t, wantErr))
+		}
+
+		wantLine, _, _ := strings.Cut(want, "\n")
+		gotLine, _, _ := strings.Cut(got, "\n")
+		if gotLine != wantLine {
+			t.Errorf("%v: verdict = %q, want %q", argv, gotLine, wantLine)
+		}
+		if strings.Contains(got, "unknown key") {
+			t.Errorf("%v: check reports the unknown key:\n%s", argv, got)
+		}
 	}
 }

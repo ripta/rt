@@ -12,13 +12,10 @@ import (
 
 // ruleKindKeys are the five mutually exclusive rule-kind keys. Exactly one must
 // appear in each allow/deny/restrict entry.
-var ruleKindKeys = map[string]RuleKind{
-	"exact":   KindExact,
-	"prefix":  KindPrefix,
-	"wrapper": KindWrapper,
-	"glob":    KindGlob,
-	"regex":   KindRegex,
-}
+var ruleKindKeys = ruleKinds()
+
+// latestVersion is the newest rules file version cg reads.
+const latestVersion = 3
 
 // ruleSection identifies which top-level sequence a rule belongs to. It drives
 // the field constraints: message is valid on deny and restrict, permit_unsafe_envs
@@ -72,7 +69,7 @@ func parseDocument(raw []byte, env *tildeEnv) (*yaml.Node, *Document, error) {
 // version means the rest of the document cannot be trusted to have decoded
 // against the expected shape at all.
 func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
-	if doc.Version < 1 || doc.Version > guardedVersion {
+	if doc.Version < 1 || doc.Version > latestVersion {
 		return ErrUnknownVersion
 	}
 
@@ -80,11 +77,15 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 
 	root := rootMapping(node)
 
+	errs = append(errs, refuseBinaryTags(root)...)
+
 	if doc.Version >= 2 {
 		errs = append(errs, strictKeys(root)...)
-		errs = append(errs, validateSandboxes(root, doc)...)
+		errs = append(errs, validateSandboxes(root)...)
 	} else if sandboxes := findMapValue(root, "sandboxes"); sandboxes != nil {
 		errs = append(errs, fmt.Errorf("line %d: %w", sandboxes.Line, ErrSandboxNeedsV2))
+	} else if doc.Sandboxes != nil {
+		errs = append(errs, fmt.Errorf("a merge or an alias key brings in sandboxes: %w", ErrSandboxNeedsV2))
 	}
 
 	switch doc.Mode {
@@ -98,6 +99,54 @@ func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
 	errs = append(errs, validateEntries(findMapValue(root, "restrict"), doc.Restrict, sectionRestrict, doc.Version, env)...)
 
 	return errors.Join(errs...)
+}
+
+// refuseBinaryTags reports each !!binary value in the document. The decoder would read the encoded
+// text, while a JSON Schema in an editor sees only the encoding.
+//
+// The value of the tests key is left to ParseTests, since a malformed test must not stop a server. A
+// value there that the rest of the file names through an alias is still reported.
+func refuseBinaryTags(root *yaml.Node) []error {
+	if root == nil {
+		return nil
+	}
+
+	var errs []error
+
+	seen := map[*yaml.Node]bool{}
+
+	for i := 0; i+1 < len(root.Content); i += 2 {
+		key, value := root.Content[i], root.Content[i+1]
+
+		errs = append(errs, binaryTagErrors(key, seen)...)
+		if resolveAlias(key).Value != "tests" {
+			errs = append(errs, binaryTagErrors(value, seen)...)
+		}
+	}
+
+	return errs
+}
+
+// binaryTagErrors reports each !!binary node under n, following aliases. Each node is visited once, so
+// a cycle ends and a repeated alias costs no extra work.
+func binaryTagErrors(n *yaml.Node, seen map[*yaml.Node]bool) []error {
+	n = resolveAlias(n)
+	if n == nil || seen[n] {
+		return nil
+	}
+	seen[n] = true
+
+	var errs []error
+
+	if n.ShortTag() == "!!binary" {
+		errs = append(errs, fmt.Errorf("line %d: %w", n.Line, ErrBinaryTag))
+	}
+
+	for _, child := range n.Content {
+		errs = append(errs, binaryTagErrors(child, seen)...)
+	}
+
+	return errs
 }
 
 // validateEntries validates each entry in a deny, allow, or restrict sequence,
@@ -187,7 +236,8 @@ func validateRule(entry *yaml.Node, rule *Rule, section ruleSection, version int
 		return fmt.Errorf("line %d: %w", line, ErrAsBasenameOnTokens)
 	}
 
-	if hasSandbox {
+	// A version 1 rule can also take sandbox from a merge, which leaves no key of that name.
+	if hasSandbox || (version < 2 && rule.Sandbox != "") {
 		switch {
 		case version < 2:
 			return fmt.Errorf("line %d: %w", line, ErrSandboxNeedsV2)
@@ -245,13 +295,13 @@ func compileRule(rule *Rule) error {
 	case KindGlob:
 		re, err := regexp.Compile(globToRegex(rule.Glob))
 		if err != nil {
-			return fmt.Errorf("compiling glob %q: %w", rule.Glob, err)
+			return fmt.Errorf("compiling glob %s: %s", quoteText(rule.Glob), plainText(err.Error()))
 		}
 		rule.compiled = re
 	case KindRegex:
 		re, err := regexp.Compile(rule.Regex)
 		if err != nil {
-			return fmt.Errorf("compiling regex %q: %w", rule.Regex, err)
+			return fmt.Errorf("compiling regex %s: %s", quoteText(rule.Regex), plainText(err.Error()))
 		}
 		rule.compiled = re
 	}

@@ -73,7 +73,8 @@ func NewLintCommand() *cobra.Command {
 			"depends on the other file or on this machine is reported as skipped. When the\n" +
 			"merged rules would decide differently here, the test passes with a note.\n\n" +
 			"Warnings are reported apart from errors and do not change the exit code. One\n" +
-			"warns when more than one project file exists, since only the first one loads.\n\n" +
+			"warns when more than one project file exists, since only the first one loads.\n" +
+			"Another names each unknown key in a version 1 file, which cg ignores.\n\n" +
 			"A second pass checks the merged rules for problems that span both files, and is\n" +
 			"skipped when either file has errors. When one file cannot be read, as in a\n" +
 			"shell that may not read ~/.config, the pass checks the other file alone and\n" +
@@ -100,13 +101,13 @@ func (opts *lintOptions) run(cmd *cobra.Command, _ []string) error {
 	switch opts.Output {
 	case "text", "json":
 	default:
-		fmt.Fprintf(cmd.ErrOrStderr(), "unsupported --output value: %q (supported: text, json)\n", opts.Output)
+		fmt.Fprintf(textErr(cmd), "unsupported --output value: %q (supported: text, json)\n", opts.Output)
 		return &model.ExitError{Code: 2}
 	}
 
 	global, project, err := approve.Diagnose(approve.LoadOptions{ProjectFiles: opts.ProjectConfig})
 	if err != nil {
-		fmt.Fprintf(cmd.ErrOrStderr(), "locating approval rules: %v\n", err)
+		fmt.Fprintf(textErr(cmd), "locating approval rules: %v\n", err)
 		return &model.ExitError{Code: 2}
 	}
 
@@ -124,11 +125,11 @@ func (opts *lintOptions) run(cmd *cobra.Command, _ []string) error {
 			return err
 		}
 	} else {
-		writeLintText(cmd.OutOrStdout(), approve.GlobalLayerLabel, res.Global)
-		writeLintText(cmd.OutOrStdout(), approve.ProjectLayerLabel, res.Project)
-		writeLintMergedText(cmd.OutOrStdout(), res.Merged)
+		writeLintText(textOut(cmd), approve.GlobalLayerLabel, res.Global)
+		writeLintText(textOut(cmd), approve.ProjectLayerLabel, res.Project)
+		writeLintMergedText(textOut(cmd), res.Merged)
 		if res.hasIssues() {
-			fmt.Fprintf(cmd.OutOrStdout(), "run `%s` for the rules reference\n", rulesHelpCommand(cmd))
+			fmt.Fprintf(textOut(cmd), "run `%s` for the rules reference\n", rulesHelpCommand(cmd))
 		}
 	}
 
@@ -279,13 +280,13 @@ func writeLintTestsText(w io.Writer, t *approve.TestReport) {
 	for _, result := range t.Results {
 		switch result.Status {
 		case approve.TestFail:
-			fmt.Fprintf(w, "  test failed: line %d: `%s`: %s\n", result.Line, result.Label(), result.Reason)
+			fmt.Fprintf(w, "  test failed: line %d: `%s`: %s\n", result.Line, testLabel(result), result.Reason)
 		case approve.TestSkipped:
-			fmt.Fprintf(w, "  test skipped: line %d: `%s`: %s\n", result.Line, result.Label(), result.Reason)
+			fmt.Fprintf(w, "  test skipped: line %d: `%s`: %s\n", result.Line, testLabel(result), result.Reason)
 		}
 
 		if result.Note != "" {
-			fmt.Fprintf(w, "  test note: line %d: `%s`: %s\n", result.Line, result.Label(), result.Note)
+			fmt.Fprintf(w, "  test note: line %d: `%s`: %s\n", result.Line, testLabel(result), result.Note)
 		}
 	}
 

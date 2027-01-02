@@ -1,0 +1,22 @@
+# The command reads no rules file, so it works in an empty home and beside a file that does not load.
+env HOME=$WORK/home
+mkdir home
+mkdir proj
+cd proj
+
+exec cg schema
+stdout '^  "\$schema": "http://json-schema.org/draft-07/schema#",$'
+! stderr .
+
+cd $WORK/broken
+
+exec cg schema
+stdout '"\$schema": "http://json-schema.org/draft-07/schema#"'
+! stderr .
+
+! exec cg schema extra
+stderr 'unknown command "extra"'
+! stdout .
+
+-- broken/.cg.yaml --
+version: 99

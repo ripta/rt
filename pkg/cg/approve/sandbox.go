@@ -186,56 +186,160 @@ func newSandboxBackend(opts LoadOptions) sandboxBackend {
 // hasSeatbelt reports whether this platform has the Seatbelt backend.
 func (b sandboxBackend) hasSeatbelt() bool { return b.platform == "darwin" }
 
-// validateSandboxes validates the sandboxes map of a version 2 document, collecting every problem.
-// Names and params keys are data. Nothing here reads a profile.
-func validateSandboxes(root *yaml.Node, doc *Document) []error {
-	node := findMapValue(root, "sandboxes")
-	if node == nil || node.Kind != yaml.MappingNode {
+// resolveAlias returns the node an alias stands for, and any other node as it is. An anchor cannot
+// name another alias, so one step is enough.
+func resolveAlias(n *yaml.Node) *yaml.Node {
+	if n != nil && n.Kind == yaml.AliasNode {
+		return n.Alias
+	}
+
+	return n
+}
+
+// isMergeKey reports whether the decoder reads a mapping key as a merge.
+func isMergeKey(n *yaml.Node) bool {
+	return n.Kind == yaml.ScalarNode && n.Value == "<<" && (n.Tag == "" || n.Tag == "!" || n.ShortTag() == "!!merge")
+}
+
+// sandboxEntry is one definition under the sandboxes section. key is the node that names it, and
+// name is what that node stands for. def and block are the definition and its seatbelt block, either
+// of which may be nil or something other than a mapping.
+type sandboxEntry struct {
+	key        *yaml.Node
+	name       string
+	def, block *yaml.Node
+}
+
+// walkMapping calls visit with each key and value of a mapping, and of every mapping that it merges
+// in. A merge key itself is not visited. A mapping already in seen is skipped, which ends a cycle.
+func walkMapping(m *yaml.Node, seen map[*yaml.Node]bool, visit func(key, value *yaml.Node)) {
+	m = resolveAlias(m)
+	if m == nil || m.Kind != yaml.MappingNode || seen[m] {
+		return
+	}
+	seen[m] = true
+
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		key, value := m.Content[i], m.Content[i+1]
+
+		switch {
+		case !isMergeKey(key):
+			visit(key, value)
+		case value.Kind == yaml.SequenceNode:
+			for _, source := range value.Content {
+				walkMapping(source, seen, visit)
+			}
+		default:
+			walkMapping(value, seen, visit)
+		}
+	}
+}
+
+// sandboxEntries lists every definition the sandboxes section reaches, following aliases and merges.
+//
+// That includes a definition another one overrides. The decoder's precedence between a name written
+// out and a merged one depends on the type each name resolves to, so no definition is left out on the
+// strength of its name.
+//
+// Each mapping is expanded once, so a file that repeats a reference costs no extra work.
+func sandboxEntries(section *yaml.Node) []sandboxEntry {
+	section = resolveAlias(section)
+	if section == nil || section.Kind != yaml.MappingNode {
 		return nil
 	}
 
+	var entries []sandboxEntry
+
+	walkMapping(section, map[*yaml.Node]bool{}, func(key, value *yaml.Node) {
+		def := resolveAlias(value)
+		entries = append(entries, sandboxEntry{key: key, name: resolveAlias(key).Value, def: def, block: resolveAlias(findMapValue(def, "seatbelt"))})
+	})
+
+	// A merge key is also checked as if it named a sandbox, which refuses a merge of an inline
+	// mapping that holds anything but a definition's own keys.
+	for i := 0; i+1 < len(section.Content); i += 2 {
+		if key, value := section.Content[i], section.Content[i+1]; isMergeKey(key) {
+			entries = append(entries, sandboxEntry{key: key, name: key.Value, def: value, block: findMapValue(value, "seatbelt")})
+		}
+	}
+
+	return entries
+}
+
+// validateSandboxes validates the sandboxes map of a version 2 document, collecting every problem.
+// Names and params keys are data. Nothing here reads a profile.
+//
+// Every check reads the node. The typed document holds one definition per name, which need not be the
+// one a node belongs to.
+func validateSandboxes(root *yaml.Node) []error {
 	var errs []error
 
-	for i := 0; i+1 < len(node.Content); i += 2 {
-		name, def := node.Content[i], node.Content[i+1]
-		if name.Value == "" {
-			errs = append(errs, fmt.Errorf("line %d: a sandbox name must not be empty", name.Line))
+	checked := map[*yaml.Node]bool{}
+
+	for _, entry := range sandboxEntries(findMapValue(root, "sandboxes")) {
+		if entry.name == "" {
+			errs = append(errs, fmt.Errorf("line %d: a sandbox name must not be empty", entry.key.Line))
 		}
 
-		if def.Kind != yaml.MappingNode {
+		name := quoteName(entry.name)
+
+		// A definition another one overrides is never typed, so its shape is checked here. The merge
+		// key's own entry holds the raw merge value, which the decoder has already judged.
+		if !isMergeKey(entry.key) {
+			switch {
+			case !isMappingOrNull(entry.def):
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s must be a mapping", entry.key.Line, name))
+			case !isMappingOrNull(entry.block):
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt must be a mapping", entry.key.Line, name))
+			}
+		}
+
+		if entry.block == nil || entry.block.Kind != yaml.MappingNode {
 			continue
 		}
 
-		block := findMapValue(def, "seatbelt")
-		if block == nil || block.Kind != yaml.MappingNode {
-			continue
+		// The decoder drops an entry with a null name, so its block would be ignored in silence.
+		if resolveAlias(entry.key).ShortTag() == "!!null" {
+			errs = append(errs, fmt.Errorf("line %d: a sandbox name must not be null", entry.key.Line))
 		}
 
-		errs = append(errs, validateSeatbelt(name.Value, block, doc.Sandboxes[name.Value].Seatbelt)...)
+		if checked[entry.block] {
+			continue
+		}
+		checked[entry.block] = true
+
+		errs = append(errs, validateSeatbelt(name, entry.block)...)
 	}
 
 	return errs
 }
 
+// isMappingOrNull reports whether a node is absent, null, or a mapping.
+func isMappingOrNull(n *yaml.Node) bool {
+	return n == nil || n.Kind == yaml.MappingNode || n.ShortTag() == "!!null"
+}
+
 // validateSeatbelt checks one seatbelt block against its node, so an absent key can be told from an
-// empty one and a params value from its YAML type.
-func validateSeatbelt(name string, block *yaml.Node, def *SeatbeltDef) []error {
+// empty one and a params value from its YAML type. name is the sandbox's name as quoteName gives it.
+func validateSeatbelt(name string, block *yaml.Node) []error {
 	var errs []error
 
 	if v := findMapValue(block, "profile"); v == nil || v.Kind != yaml.ScalarNode || v.Value == "" {
-		errs = append(errs, fmt.Errorf("line %d: sandbox %q: seatbelt needs a profile path", block.Line, name))
+		errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt needs a profile path", block.Line, name))
 	}
 
-	switch v := findMapValue(block, "already_sandboxed"); {
-	case v == nil:
-		errs = append(errs, fmt.Errorf("line %d: sandbox %q: seatbelt needs already_sandboxed, one of run, refuse, or ask", block.Line, name))
-	case def == nil || !validAlreadySandboxed(def.AlreadySandboxed):
-		errs = append(errs, fmt.Errorf("line %d: sandbox %q: already_sandboxed %q is not one of run, refuse, or ask", v.Line, name, v.Value))
+	if v := findMapValue(block, "already_sandboxed"); v == nil {
+		errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt needs already_sandboxed, one of run, refuse, or ask", block.Line, name))
+	} else {
+		var mode AlreadySandboxed
+		if err := v.Decode(&mode); err != nil || !validAlreadySandboxed(mode) {
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: already_sandboxed %s is not one of run, refuse, or ask", v.Line, name, quoteName(resolveAlias(v).Value)))
+		}
 	}
 
 	if v := findMapValue(block, "proxy"); v != nil {
 		if err := validateProxy(v.Value); err != nil {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: %w", v.Line, name, err))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: %w", v.Line, name, err))
 		}
 	}
 
@@ -268,7 +372,7 @@ func validateProxy(value string) error {
 // so a YAML boolean, number, or null would silently set it. Requiring a string makes that an error.
 func validateParams(name string, params *yaml.Node) []error {
 	if params.Kind != yaml.MappingNode {
-		return []error{fmt.Errorf("line %d: sandbox %q: params must be a mapping of strings", params.Line, name)}
+		return []error{fmt.Errorf("line %d: sandbox %s: params must be a mapping of strings", params.Line, name)}
 	}
 
 	var errs []error
@@ -276,15 +380,24 @@ func validateParams(name string, params *yaml.Node) []error {
 	for i := 0; i+1 < len(params.Content); i += 2 {
 		key, value := params.Content[i], params.Content[i+1]
 
-		switch {
-		case key.Value == "" || strings.Contains(key.Value, "="):
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q must be a non-empty name without '='", key.Line, name, key.Value))
-		case reservedParams[key.Value]:
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q is set by cg and cannot be overridden", key.Line, name, key.Value))
+		// The decoder drops an entry with a null key, so its value would be ignored in silence.
+		if written := resolveAlias(key); written.ShortTag() == "!!null" {
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s is null, and a parameter needs a name", key.Line, name, quoteName(written.Value)))
+			continue
+		}
+
+		// An alias key is judged both as written and as the name it stands for.
+		for _, param := range slices.Compact([]string{key.Value, resolveAlias(key).Value}) {
+			switch {
+			case param == "" || strings.Contains(param, "="):
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s must be a non-empty name without '='", key.Line, name, quoteName(param)))
+			case reservedParams[param]:
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s is set by cg and cannot be overridden", key.Line, name, quoteName(param)))
+			}
 		}
 
 		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params value for %q must be a YAML string. SBPL treats any set parameter as true, so quote the value, as in \"1\"", value.Line, name, key.Value))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: params value for %s must be a YAML string. SBPL treats any set parameter as true, so quote the value, as in \"1\"", value.Line, name, quoteName(key.Value)))
 		}
 	}
 
@@ -303,7 +416,7 @@ func checkGlobalProfiles(doc *Document) []error {
 		}
 
 		if !isTilde(block.Profile) && !filepath.IsAbs(block.Profile) {
-			errs = append(errs, fmt.Errorf("sandbox %q: relative profile path %q in the global rules file; use a path starting with ~/ or an absolute path", name, block.Profile))
+			errs = append(errs, fmt.Errorf("sandbox %s: relative profile path %s in the global rules file; use a path starting with ~/ or an absolute path", quoteName(name), quoteText(block.Profile)))
 		}
 	}
 
@@ -334,40 +447,43 @@ func strictKeys(root *yaml.Node) []error {
 
 	check := func(m *yaml.Node, where string, known func(string) bool) {
 		for i := 0; m != nil && m.Kind == yaml.MappingNode && i+1 < len(m.Content); i += 2 {
-			if key := m.Content[i]; !known(key.Value) {
+			key := m.Content[i]
+
+			// The key checks go by the text of a key node, which for an alias is the anchor's name.
+			switch {
+			case key.Kind == yaml.AliasNode && key.Alias.Value != key.Value:
+				errs = append(errs, fmt.Errorf("line %d: key *%s in %s stands for %s, so write the key out", key.Line, key.Value, where, quoteName(key.Alias.Value)))
+			case !known(key.Value):
 				errs = append(errs, fmt.Errorf("line %d: unknown key %q in %s", key.Line, key.Value, where))
 			}
 		}
 	}
 
-	in := func(names ...string) func(string) bool {
-		return func(k string) bool { return slices.Contains(names, k) }
-	}
+	check(root, "the rules file", isKeyOf(placeRoot))
 
-	check(root, "the rules file", in("version", "mode", "deny", "allow", "restrict", "sandboxes", "tests"))
+	isRuleKey := isKeyOf(placeRule)
 
-	isRuleKey := func(k string) bool {
-		if _, ok := ruleKindKeys[k]; ok {
-			return true
-		}
-
-		return slices.Contains([]string{"as_basename", "message", "permit_unsafe_envs", "sandbox"}, k)
-	}
-
-	for _, section := range []string{"deny", "allow", "restrict"} {
-		seq := findMapValue(root, section)
+	for _, section := range ruleSectionNames {
+		seq := findMapValue(root, section.key)
 		for i := 0; seq != nil && seq.Kind == yaml.SequenceNode && i < len(seq.Content); i++ {
-			check(seq.Content[i], "a "+section+" rule", isRuleKey)
+			check(seq.Content[i], section.noun, isRuleKey)
 		}
 	}
 
-	sandboxes := findMapValue(root, "sandboxes")
-	for i := 0; sandboxes != nil && sandboxes.Kind == yaml.MappingNode && i+1 < len(sandboxes.Content); i += 2 {
-		name, def := sandboxes.Content[i].Value, sandboxes.Content[i+1]
+	// A definition or block that several names share is checked once, under the first of them.
+	checked := map[*yaml.Node]bool{}
+	checkedBlocks := map[*yaml.Node]bool{}
 
-		check(def, fmt.Sprintf("sandbox %q", name), in("seatbelt"))
-		check(findMapValue(def, "seatbelt"), fmt.Sprintf("the seatbelt block of sandbox %q", name),
-			in("profile", "already_sandboxed", "proxy", "params"))
+	for _, entry := range sandboxEntries(findMapValue(root, "sandboxes")) {
+		if !checked[entry.def] {
+			checked[entry.def] = true
+			check(entry.def, "sandbox "+quoteName(entry.name), isKeyOf(placeSandbox))
+		}
+
+		if !checkedBlocks[entry.block] {
+			checkedBlocks[entry.block] = true
+			check(entry.block, "the seatbelt block of sandbox "+quoteName(entry.name), isKeyOf(placeSeatbelt))
+		}
 	}
 
 	return errs
@@ -435,7 +551,7 @@ func undefinedSandboxes(sources map[string]sandboxSource, layers ...Layer) []err
 		for i := range layer.Doc.Allow {
 			rule := &layer.Doc.Allow[i]
 			if _, ok := sources[rule.Sandbox]; rule.Sandbox != "" && !ok {
-				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: describeRule(rule), name: rule.Sandbox})
+				errs = append(errs, &undefinedSandboxError{file: layer.Path, rule: labelRule(rule), name: rule.Sandbox})
 			}
 		}
 	}
@@ -449,13 +565,13 @@ type undefinedSandboxError struct {
 }
 
 func (e *undefinedSandboxError) Error() string {
-	return fmt.Sprintf("%s: %s names sandbox %q, which neither the project nor the global rules file defines", e.file, e.rule, e.name)
+	return fmt.Sprintf("%s: %s names sandbox %s, which neither the project nor the global rules file defines", e.file, e.rule, quoteName(e.name))
 }
 
 // unverifiable rewords the finding for a build that could not read one of the files.
 func (e *undefinedSandboxError) unverifiable() error {
-	return fmt.Errorf("%s: %s names sandbox %q, which this file does not define. The other rules file could not be read, so it is not checked",
-		e.file, e.rule, e.name)
+	return fmt.Errorf("%s: %s names sandbox %s, which this file does not define. The other rules file could not be read, so it is not checked",
+		e.file, e.rule, quoteName(e.name))
 }
 
 // unverifiableSandboxes rewords each undefined-sandbox error as an unchecked one.
@@ -507,7 +623,7 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 	}
 
 	fail := func(format string, args ...any) (*Sandbox, error) {
-		return nil, fmt.Errorf("%s: sandbox %q: %s", src.file, name, fmt.Sprintf(format, args...))
+		return nil, fmt.Errorf("%s: sandbox %s: %s", src.file, quoteName(name), fmt.Sprintf(format, args...))
 	}
 
 	path, err := profilePath(env, projectRoot, block.Profile, src.global)
@@ -532,12 +648,12 @@ func freezeSandbox(name string, src sandboxSource, projectRoot string, env *tild
 
 	if size := argBytes(string(raw), defines); size > sandboxArgMax-sandboxArgMargin {
 		return fail("profile %s with its parameters needs %d bytes of argument space, over the %d bytes cg allows. "+
-			"Move part of the profile into a file it imports", path, size, sandboxArgMax-sandboxArgMargin)
+			"Move part of the profile into a file it imports", plainText(path), size, sandboxArgMax-sandboxArgMargin)
 	}
 
 	probe := backend.probe(string(raw), defines)
 	if probe.CompileFailed {
-		return fail("profile %s does not compile: %s", path, probe.Stderr)
+		return fail("profile %s does not compile: %s", plainText(path), probe.Stderr)
 	}
 
 	sb.Seatbelt = &Seatbelt{
@@ -565,7 +681,7 @@ func profilePath(env *tildeEnv, projectRoot, value string, global bool) (string,
 	case filepath.IsAbs(path):
 		return filepath.Clean(path), nil
 	case global:
-		return "", fmt.Errorf("relative profile path %q in the global rules file; use a path starting with ~/ or an absolute path", value)
+		return "", fmt.Errorf("relative profile path %s in the global rules file; use a path starting with ~/ or an absolute path", quoteText(value))
 	}
 
 	return filepath.Join(projectRoot, path), nil

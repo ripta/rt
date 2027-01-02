@@ -843,3 +843,27 @@ func TestTildeFailedResolutionPrefillIsAbsolute(t *testing.T) {
 		}
 	}
 }
+
+// The user database's error repeats the name as the rules file wrote it.
+func TestInertWarningEscapesAHostileUserName(t *testing.T) {
+	t.Parallel()
+
+	_, project, err := Diagnose(LoadOptions{
+		GlobalPath:  filepath.Join(t.TempDir(), "absent.yaml"),
+		ProjectRoot: writeProject(t, "version: 1\nallow:\n  - prefix: [\"~\\e[31m/tool\"]\n"),
+		LookupUser: func(name string) (string, error) {
+			return "", user.UnknownUserError(name)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Diagnose() error: %v", err)
+	}
+
+	if len(project.Warnings) != 1 {
+		t.Fatalf("warnings = %+v, want the inert rule", project.Warnings)
+	}
+
+	if msg := project.Warnings[0].Message; strings.Contains(msg, "\x1b") {
+		t.Errorf("message holds a raw escape: %q", msg)
+	}
+}

@@ -79,12 +79,14 @@ type UnresolvedUserError struct {
 
 func (e *UnresolvedUserError) Error() string {
 	if e.PasswdOnly {
-		return fmt.Sprintf("cannot expand %q: user %q is not in /etc/passwd, the only source this build "+
+		return fmt.Sprintf("cannot expand %s: user %s is not in /etc/passwd, the only source this build "+
 			"reads, so a user kept in a directory service cannot be resolved. Spell the path absolutely.",
-			e.Token, e.User)
+			quoteText(e.Token), quoteName(e.User))
 	}
 
-	return fmt.Sprintf("cannot expand %q: looking up user %q: %v. Spell the path absolutely.", e.Token, e.User, e.Err)
+	// The user database's error may repeat the name as the rules file wrote it.
+	return fmt.Sprintf("cannot expand %s: looking up user %s: %s. Spell the path absolutely.",
+		quoteText(e.Token), quoteName(e.User), plainText(fmt.Sprint(e.Err)))
 }
 
 func (e *UnresolvedUserError) Unwrap() error { return e.Err }
@@ -104,10 +106,10 @@ func (e *tildeEnv) expand(token string) (string, error) {
 
 	if name == "" {
 		if e == nil {
-			return "", fmt.Errorf("cannot expand %q: no home directory is configured", token)
+			return "", fmt.Errorf("cannot expand %s: no home directory is configured", quoteText(token))
 		}
 		if e.homeErr != nil {
-			return "", fmt.Errorf("cannot expand %q: %w", token, e.homeErr)
+			return "", fmt.Errorf("cannot expand %s: %w", quoteText(token), e.homeErr)
 		}
 
 		return filepath.Join(e.home, rest), nil
