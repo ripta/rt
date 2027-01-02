@@ -111,8 +111,8 @@ func unknownKeyWarnings(raw []byte) []Warning {
 		if !known(name) {
 			out = append(out, Warning{
 				Kind: WarnUnknownKey,
-				Message: fmt.Sprintf("line %d: unknown key %q in %s. cg ignores it in a version 1 file, so it has no effect",
-					key.Line, name, where),
+				Message: fmt.Sprintf("line %d: unknown key %s in %s. cg ignores it in a version 1 file, so it has no effect",
+					key.Line, quoteName(name), where),
 			})
 		}
 
@@ -433,6 +433,27 @@ func renderTokens(tokens []string) string {
 // takes is the ASCII one.
 func printable(s string) bool {
 	return utf8.ValidString(s) && !strings.ContainsFunc(s, func(r rune) bool { return !unicode.IsPrint(r) })
+}
+
+// maxQuotedName is far over the length of any real key or sandbox name.
+const maxQuotedName = 128
+
+// quoteName quotes a key, name, or value of a rules file for a message, and cuts an over-long one.
+//
+// An alias repeats its anchor's whole text wherever it is used, at a few bytes a use. A message that
+// repeated it in full would let a small file print output far larger than itself.
+func quoteName(s string) string {
+	if len(s) <= maxQuotedName {
+		return strconv.Quote(s)
+	}
+
+	// A rune is at most utf8.UTFMax bytes, which bounds the search in a string that is not UTF-8.
+	cut := maxQuotedName
+	for cut > maxQuotedName-utf8.UTFMax+1 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+
+	return strconv.Quote(s[:cut]) + "... (cut)"
 }
 
 // WarningMessages reduces warnings to their text, for the output formats that show only the text.

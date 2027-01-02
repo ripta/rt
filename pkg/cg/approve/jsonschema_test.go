@@ -227,7 +227,7 @@ func TestRulesSchemaVersions(t *testing.T) {
 	schema := rulesValidator(t)
 
 	versions := []string{"-1", "0.5", "0.999", "1.5", `"1"`, "~", ".inf", ".nan"}
-	for n := 0; n <= guardedVersion+2; n++ {
+	for n := 0; n <= latestVersion+2; n++ {
 		versions = append(versions, fmt.Sprint(n), fmt.Sprintf("%d.0", n), fmt.Sprintf("%d.99", n))
 	}
 

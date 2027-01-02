@@ -119,7 +119,7 @@ func TestFormatKeysMatchRuleLoader(t *testing.T) {
 
 	for _, test := range ruleKeyTests {
 		for section, sectionName := range sectionNames {
-			for version := 1; version <= guardedVersion; version++ {
+			for version := 1; version <= latestVersion; version++ {
 				t.Run(fmt.Sprintf("%s in %s at version %d", test.Name, sectionName, version), func(t *testing.T) {
 					t.Parallel()
 
@@ -193,7 +193,7 @@ func TestFormatKeysMatchMappingLoader(t *testing.T) {
 	}
 
 	for _, test := range mappingKeyTests {
-		for version := 1; version <= guardedVersion; version++ {
+		for version := 1; version <= latestVersion; version++ {
 			t.Run(fmt.Sprintf("%s at version %d", test.Name, version), func(t *testing.T) {
 				t.Parallel()
 
@@ -321,7 +321,7 @@ func TestAcceptedVersionsAreNamed(t *testing.T) {
 
 	var accepted []string
 
-	for version := range guardedVersion + 3 {
+	for version := range latestVersion + 3 {
 		if _, _, err := ParseDocument(fmt.Appendf(nil, "version: %d\n", version)); err == nil {
 			accepted = append(accepted, strconv.Itoa(version))
 		}

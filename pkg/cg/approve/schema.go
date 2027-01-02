@@ -14,6 +14,9 @@ import (
 // appear in each allow/deny/restrict entry.
 var ruleKindKeys = ruleKinds()
 
+// latestVersion is the newest rules file version cg reads.
+const latestVersion = 3
+
 // ruleSection identifies which top-level sequence a rule belongs to. It drives
 // the field constraints: message is valid on deny and restrict, permit_unsafe_envs
 // only on allow.
@@ -66,7 +69,7 @@ func parseDocument(raw []byte, env *tildeEnv) (*yaml.Node, *Document, error) {
 // version means the rest of the document cannot be trusted to have decoded
 // against the expected shape at all.
 func validateDocument(node *yaml.Node, doc *Document, env *tildeEnv) error {
-	if doc.Version < 1 || doc.Version > guardedVersion {
+	if doc.Version < 1 || doc.Version > latestVersion {
 		return ErrUnknownVersion
 	}
 

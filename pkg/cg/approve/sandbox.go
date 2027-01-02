@@ -281,14 +281,16 @@ func validateSandboxes(root *yaml.Node) []error {
 			errs = append(errs, fmt.Errorf("line %d: a sandbox name must not be empty", entry.key.Line))
 		}
 
+		name := quoteName(entry.name)
+
 		// A definition another one overrides is never typed, so its shape is checked here. The merge
 		// key's own entry holds the raw merge value, which the decoder has already judged.
 		if !isMergeKey(entry.key) {
 			switch {
 			case !isMappingOrNull(entry.def):
-				errs = append(errs, fmt.Errorf("line %d: sandbox %q must be a mapping", entry.key.Line, entry.name))
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s must be a mapping", entry.key.Line, name))
 			case !isMappingOrNull(entry.block):
-				errs = append(errs, fmt.Errorf("line %d: sandbox %q: seatbelt must be a mapping", entry.key.Line, entry.name))
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt must be a mapping", entry.key.Line, name))
 			}
 		}
 
@@ -306,7 +308,7 @@ func validateSandboxes(root *yaml.Node) []error {
 		}
 		checked[entry.block] = true
 
-		errs = append(errs, validateSeatbelt(entry.name, entry.block)...)
+		errs = append(errs, validateSeatbelt(name, entry.block)...)
 	}
 
 	return errs
@@ -318,26 +320,26 @@ func isMappingOrNull(n *yaml.Node) bool {
 }
 
 // validateSeatbelt checks one seatbelt block against its node, so an absent key can be told from an
-// empty one and a params value from its YAML type.
+// empty one and a params value from its YAML type. name is the sandbox's name as quoteName gives it.
 func validateSeatbelt(name string, block *yaml.Node) []error {
 	var errs []error
 
 	if v := findMapValue(block, "profile"); v == nil || v.Kind != yaml.ScalarNode || v.Value == "" {
-		errs = append(errs, fmt.Errorf("line %d: sandbox %q: seatbelt needs a profile path", block.Line, name))
+		errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt needs a profile path", block.Line, name))
 	}
 
 	if v := findMapValue(block, "already_sandboxed"); v == nil {
-		errs = append(errs, fmt.Errorf("line %d: sandbox %q: seatbelt needs already_sandboxed, one of run, refuse, or ask", block.Line, name))
+		errs = append(errs, fmt.Errorf("line %d: sandbox %s: seatbelt needs already_sandboxed, one of run, refuse, or ask", block.Line, name))
 	} else {
 		var mode AlreadySandboxed
 		if err := v.Decode(&mode); err != nil || !validAlreadySandboxed(mode) {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: already_sandboxed %q is not one of run, refuse, or ask", v.Line, name, resolveAlias(v).Value))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: already_sandboxed %s is not one of run, refuse, or ask", v.Line, name, quoteName(resolveAlias(v).Value)))
 		}
 	}
 
 	if v := findMapValue(block, "proxy"); v != nil {
 		if err := validateProxy(v.Value); err != nil {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: %w", v.Line, name, err))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: %w", v.Line, name, err))
 		}
 	}
 
@@ -370,7 +372,7 @@ func validateProxy(value string) error {
 // so a YAML boolean, number, or null would silently set it. Requiring a string makes that an error.
 func validateParams(name string, params *yaml.Node) []error {
 	if params.Kind != yaml.MappingNode {
-		return []error{fmt.Errorf("line %d: sandbox %q: params must be a mapping of strings", params.Line, name)}
+		return []error{fmt.Errorf("line %d: sandbox %s: params must be a mapping of strings", params.Line, name)}
 	}
 
 	var errs []error
@@ -380,7 +382,7 @@ func validateParams(name string, params *yaml.Node) []error {
 
 		// The decoder drops an entry with a null key, so its value would be ignored in silence.
 		if written := resolveAlias(key); written.ShortTag() == "!!null" {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q is null, and a parameter needs a name", key.Line, name, written.Value))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s is null, and a parameter needs a name", key.Line, name, quoteName(written.Value)))
 			continue
 		}
 
@@ -395,14 +397,14 @@ func validateParams(name string, params *yaml.Node) []error {
 		for _, param := range slices.Compact([]string{key.Value, decoded}) {
 			switch {
 			case param == "" || strings.Contains(param, "="):
-				errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q must be a non-empty name without '='", key.Line, name, param))
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s must be a non-empty name without '='", key.Line, name, quoteName(param)))
 			case reservedParams[param]:
-				errs = append(errs, fmt.Errorf("line %d: sandbox %q: params key %q is set by cg and cannot be overridden", key.Line, name, param))
+				errs = append(errs, fmt.Errorf("line %d: sandbox %s: params key %s is set by cg and cannot be overridden", key.Line, name, quoteName(param)))
 			}
 		}
 
 		if value.Kind != yaml.ScalarNode || value.ShortTag() != "!!str" {
-			errs = append(errs, fmt.Errorf("line %d: sandbox %q: params value for %q must be a YAML string. SBPL treats any set parameter as true, so quote the value, as in \"1\"", value.Line, name, key.Value))
+			errs = append(errs, fmt.Errorf("line %d: sandbox %s: params value for %s must be a YAML string. SBPL treats any set parameter as true, so quote the value, as in \"1\"", value.Line, name, quoteName(key.Value)))
 		}
 	}
 
@@ -457,7 +459,7 @@ func strictKeys(root *yaml.Node) []error {
 			// The key checks go by the text of a key node, which for an alias is the anchor's name.
 			switch {
 			case key.Kind == yaml.AliasNode && key.Alias.Value != key.Value:
-				errs = append(errs, fmt.Errorf("line %d: key *%s in %s stands for %q, so write the key out", key.Line, key.Value, where, key.Alias.Value))
+				errs = append(errs, fmt.Errorf("line %d: key *%s in %s stands for %s, so write the key out", key.Line, key.Value, where, quoteName(key.Alias.Value)))
 			case !known(key.Value):
 				errs = append(errs, fmt.Errorf("line %d: unknown key %q in %s", key.Line, key.Value, where))
 			}
@@ -482,12 +484,12 @@ func strictKeys(root *yaml.Node) []error {
 	for _, entry := range sandboxEntries(findMapValue(root, "sandboxes")) {
 		if !checked[entry.def] {
 			checked[entry.def] = true
-			check(entry.def, fmt.Sprintf("sandbox %q", entry.name), isKeyOf(placeSandbox))
+			check(entry.def, "sandbox "+quoteName(entry.name), isKeyOf(placeSandbox))
 		}
 
 		if !checkedBlocks[entry.block] {
 			checkedBlocks[entry.block] = true
-			check(entry.block, fmt.Sprintf("the seatbelt block of sandbox %q", entry.name), isKeyOf(placeSeatbelt))
+			check(entry.block, "the seatbelt block of sandbox "+quoteName(entry.name), isKeyOf(placeSeatbelt))
 		}
 	}
 

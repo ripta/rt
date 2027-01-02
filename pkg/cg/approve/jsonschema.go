@@ -120,7 +120,7 @@ func rootValueSchema(name string) (*jsonschema.Schema, error) {
 		return &jsonschema.Schema{
 			Type:             "number",
 			Minimum:          jsonschema.Ptr(1.0),
-			ExclusiveMaximum: jsonschema.Ptr(float64(guardedVersion + 1)),
+			ExclusiveMaximum: jsonschema.Ptr(float64(latestVersion + 1)),
 		}, nil
 	case "mode":
 		return &jsonschema.Schema{Enum: []any{string(ModeEnforce), string(ModeAllowAll), string(ModeDenyAll), "", nil}}, nil
@@ -379,7 +379,7 @@ func versionGates() ([]*jsonschema.Schema, error) {
 
 	var gates []*jsonschema.Schema
 
-	for version := 2; version <= guardedVersion; version++ {
+	for version := 2; version <= latestVersion; version++ {
 		gated := map[string]*jsonschema.Schema{}
 		ruleKeys := map[string]map[string]*jsonschema.Schema{}
 
